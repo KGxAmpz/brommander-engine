@@ -83,6 +83,10 @@ public final class RulesScenarioTest {
         runScenario("stifle_activated_ability", RulesScenarioTest::stifleActivatedAbility);
         runScenario("pod_ffa_elimination_continues", RulesScenarioTest::podFfaEliminationContinues);
         runScenario("trigger_ordering_soul_warden", RulesScenarioTest::triggerOrderingSoulWarden);
+        runScenario("copy_spell_twincast", RulesScenarioTest::copySpellTwincast);
+        runScenario("linked_ability_banisher_priest", RulesScenarioTest::linkedAbilityBanisherPriest);
+        runScenario("cleanup_hand_size", RulesScenarioTest::cleanupHandSize);
+        runScenario("cost_reduction_ruby_medallion", RulesScenarioTest::costReductionRubyMedallion);
 
         if (writeFixtures) {
             writeFixtureFile();
@@ -1362,6 +1366,151 @@ public final class RulesScenarioTest {
         }
     }
 
+    /**
+     * Copy effect: B copies A's Lightning Bolt with Twincast, choosing A as
+     * the copy's new target. The copy resolves first (A takes 3), then the
+     * original Bolt resolves (B takes 3). Copy source leaves the stack clean.
+     */
+    private static void copySpellTwincast() {
+        try (RulesHarness h = RulesHarness.commanderDuel("A", "B")
+                .startingPlayer("A")
+                .stopOn(1, PhaseStep.POSTCOMBAT_MAIN)) {
+            h.player("A").battlefield("Mountain").hand("Lightning Bolt").targets("B");
+            h.player("B").battlefield("Island", "Island").hand("Twincast").targets("A");
+            h.player("A").cast("Lightning Bolt");
+            h.player("B").cast("Twincast").when(w -> w.stackContains("Lightning Bolt"));
+            h.run();
+            check(h.invariantIssues().isEmpty(), "invariants: " + h.invariantIssues());
+            check(h.errors().isEmpty(), "harness errors: " + h.errors());
+            check(h.unfiredActions().isEmpty(), "actions fired: " + h.unfiredActions());
+            JsonObject st = h.finalState("A");
+            check(life(st, "A") == 37, "copied Bolt hit A for 3 (A at " + life(st, "A") + ")");
+            check(life(st, "B") == 37, "original Bolt hit B for 3 (B at " + life(st, "B") + ")");
+            check(zoneCardNames(st, "A", "graveyard").contains("Lightning Bolt"),
+                    "original Lightning Bolt is in A graveyard");
+            check(zoneCardNames(st, "B", "graveyard").contains("Twincast"),
+                    "Twincast is in B graveyard");
+            check(stackNames(st).isEmpty(), "stack empty after copy and original resolve");
+            boolean sawTwoBolts = false;
+            for (RulesHarness.Snapshot s : h.snapshots()) {
+                long boltCount = stackNames(s.state).stream().filter("Lightning Bolt"::equals).count();
+                if (boltCount >= 2) {
+                    sawTwoBolts = true;
+                }
+            }
+            check(sawTwoBolts, "snapshots observed both original and copied Bolt on the stack");
+            captureFixtureIfWriting("copy_spell_twincast", h);
+        }
+    }
+
+    /**
+     * Linked ability: Banisher Priest exiles B's Grizzly Bears on ETB; Wrath of
+     * God kills the Priest and the linked leave trigger returns the exiled
+     * Bears (not a different card) under B's control.
+     */
+    private static void linkedAbilityBanisherPriest() {
+        try (RulesHarness h = RulesHarness.commanderDuel("A", "B")
+                .startingPlayer("A")
+                .stopOn(1, PhaseStep.POSTCOMBAT_MAIN)) {
+            h.player("A").battlefield("Plains", "Plains", "Plains", "Plains", "Plains", "Plains", "Plains")
+                    .hand("Banisher Priest", "Wrath of God").targets("Grizzly Bears");
+            h.player("B").battlefield("Grizzly Bears");
+            h.player("A").cast("Banisher Priest");
+            h.player("A").cast("Wrath of God").when(w -> w.stackEmpty());
+            h.run();
+            check(h.invariantIssues().isEmpty(), "invariants: " + h.invariantIssues());
+            check(h.errors().isEmpty(), "harness errors: " + h.errors());
+            check(h.unfiredActions().isEmpty(), "actions fired: " + h.unfiredActions());
+            JsonObject st = h.finalState("A");
+            check(zoneCardNames(st, "A", "graveyard").contains("Banisher Priest"),
+                    "Banisher Priest died to Wrath of God");
+            check(zoneCardNames(st, "A", "graveyard").contains("Wrath of God"),
+                    "Wrath of God resolved to A graveyard");
+            check(zoneCardNames(st, "B", "battlefield").contains("Grizzly Bears"),
+                    "linked leave trigger returned Grizzly Bears to B battlefield");
+            check(!zoneCardNames(st, "B", "exile").contains("Grizzly Bears"),
+                    "exiled Grizzly Bears left exile");
+            check(stackNames(st).isEmpty(), "stack empty after linked trigger resolves");
+            boolean sawBearsExiled = false;
+            for (RulesHarness.Snapshot s : h.snapshots()) {
+                if (zoneCardNames(s.state, "B", "exile").contains("Grizzly Bears")) {
+                    sawBearsExiled = true;
+                }
+            }
+            check(sawBearsExiled, "Grizzly Bears was exiled while Banisher Priest was on the battlefield");
+            captureFixtureIfWriting("linked_ability_banisher_priest", h);
+        }
+    }
+
+    /**
+     * Cleanup hand size: A ends turn with 9 cards in hand, discards down to 7 at
+     * cleanup, and the two discarded cards remain in the graveyard on B's next
+     * turn (the normal hand limit is enforced by the engine).
+     */
+    private static void cleanupHandSize() {
+        try (RulesHarness h = RulesHarness.commanderDuel("A", "B")
+                .startingPlayer("A")
+                .stopOn(2, PhaseStep.UPKEEP)) {
+            h.player("A").hand("Grizzly Bears", "Grizzly Bears", "Grizzly Bears", "Grizzly Bears",
+                    "Grizzly Bears", "Grizzly Bears", "Grizzly Bears", "Grizzly Bears", "Grizzly Bears");
+            h.player("A").ask("discard", true);
+            h.run();
+            check(h.invariantIssues().isEmpty(), "invariants: " + h.invariantIssues());
+            check(h.errors().isEmpty(), "harness errors: " + h.errors());
+            JsonObject st = h.finalState("A");
+            JsonObject pa = player(st, "A");
+            check(pa != null && intVal(pa, "handCount") == 7,
+                    "A discarded down to 7 cards at cleanup (handCount="
+                            + (pa != null ? intVal(pa, "handCount") : -1) + ")");
+            check(zoneCardNames(st, "A", "graveyard").size() == 2,
+                    "two cards are in A's graveyard after cleanup (got "
+                            + zoneCardNames(st, "A", "graveyard") + ")");
+            check(intVal(st, "turn") == 2, "reached turn 2 after cleanup (got " + intVal(st, "turn") + ")");
+            captureFixtureIfWriting("cleanup_hand_size", h);
+        }
+    }
+
+    /**
+     * Cost reduction beyond commander tax: Ruby Medallion reduces red spells by {1}.
+     * Goblin Piker ({1}{R}) is cast with only one Mountain, so
+     * the PLAY_MANA prompt asks for {R} rather than {1}{R}.
+     */
+    private static void costReductionRubyMedallion() {
+        try (RulesHarness h = RulesHarness.commanderDuel("A", "B")
+                .startingPlayer("A")
+                .stopOn(1, PhaseStep.POSTCOMBAT_MAIN)) {
+            h.player("A").battlefield("Mountain", "Ruby Medallion").hand("Goblin Piker");
+            h.player("A").cast("Goblin Piker");
+            h.run();
+            check(h.invariantIssues().isEmpty(), "invariants: " + h.invariantIssues());
+            check(h.errors().isEmpty(), "harness errors: " + h.errors());
+            check(h.unfiredActions().isEmpty(), "actions fired: " + h.unfiredActions());
+            JsonObject st = h.finalState("A");
+            check(zoneCardNames(st, "A", "battlefield").contains("Goblin Piker"),
+                    "Goblin Piker resolved onto the battlefield");
+            JsonObject mountain = findCard(st, "A", "battlefield", "Mountain");
+            check(mountain != null && boolVal(mountain, "tapped"),
+                    "only one Mountain tapped for the reduced {R} cost");
+            boolean sawReducedManaPrompt = false;
+            boolean sawFullManaPrompt = false;
+            for (RulesHarness.Snapshot s : h.snapshots()) {
+                if (!"PLAY_MANA".equals(s.queryType)) {
+                    continue;
+                }
+                String msg = s.message;
+                if (msg.contains("{R}") && !msg.contains("{1}{R}")) {
+                    sawReducedManaPrompt = true;
+                }
+                if (msg.contains("{1}{R}")) {
+                    sawFullManaPrompt = true;
+                }
+            }
+            check(sawReducedManaPrompt, "PLAY_MANA prompted the reduced {R} cost");
+            check(!sawFullManaPrompt, "PLAY_MANA never prompted the unreduced {1}{R} cost");
+            captureFixtureIfWriting("cost_reduction_ruby_medallion", h);
+        }
+    }
+
     // ------------------------------------------------------------------
     // Replay fixture export (real engine states consumed by Godot tests)
     // ------------------------------------------------------------------
@@ -1518,6 +1667,22 @@ public final class RulesScenarioTest {
             }
             case "trigger_ordering_soul_warden": {
                 addFixture(scenario, "soul_warden_triggers_resolved", h, h.finalState("A"), "A");
+                break;
+            }
+            case "copy_spell_twincast": {
+                addFixture(scenario, "copy_spell_twincast_resolved", h, h.finalState("A"), "A");
+                break;
+            }
+            case "linked_ability_banisher_priest": {
+                addFixture(scenario, "linked_ability_banisher_priest_resolved", h, h.finalState("A"), "A");
+                break;
+            }
+            case "cleanup_hand_size": {
+                addFixture(scenario, "cleanup_hand_size_after_discard", h, h.finalState("A"), "A");
+                break;
+            }
+            case "cost_reduction_ruby_medallion": {
+                addFixture(scenario, "cost_reduction_ruby_medallion_cast", h, h.finalState("A"), "A");
                 break;
             }
             default:
