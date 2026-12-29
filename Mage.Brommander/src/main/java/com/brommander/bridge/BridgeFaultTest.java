@@ -68,6 +68,7 @@ public final class BridgeFaultTest {
         System.setProperty("brommander.logDir", temp.toString());
         try {
             testLoopGuard();
+            testAutoClientHeuristics();
             testRecorder(temp);
             testWatcherFaultSwallowed();
             testQueryFaultEndsGameCleanly(sharedServer, sharedPort);
@@ -125,6 +126,39 @@ public final class BridgeFaultTest {
         check(tripped, "PromptLoopGuard catches alternating prompts in a loop");
         boolean expired = prompts.tripped("SELECT|Play spells and abilities", 30000);
         check(!expired, "PromptLoopGuard forgets prompts outside the window");
+    }
+
+    private static void testAutoClientHeuristics() {
+        check(!BridgeAutoClient.skipPickTarget(true, "Select a permanent"),
+                "auto client never skips a required target prompt");
+        check(!BridgeAutoClient.skipPickTarget(false, "Select a permanent"),
+                "auto client picks single mandatory spell targets even when required=false (Chaos Warp/Mortify regression)");
+        check(BridgeAutoClient.skipPickTarget(false, "Select up to one creature"),
+                "auto client skips optional 'Select up to one' single targets");
+        check(!BridgeAutoClient.skipPickTarget(false, "Select a creature (selected 0 of 2, min 2)"),
+                "auto client keeps choosing multi-target prompts below min");
+        check(BridgeAutoClient.skipPickTarget(false, "Select a creature (selected 2 of 2, min 2)"),
+                "auto client finishes multi-target prompts at min");
+
+        JsonObject a = JsonParser.parseString("{\"turn\":1,\"gameCycle\":10,\"playableObjects\":"
+                + "{\"card\":{\"zone\":\"hand\",\"kind\":\"spell\",\"abilityIds\":[\"id-a\"]}}}").getAsJsonObject();
+        JsonObject b = JsonParser.parseString("{\"turn\":1,\"gameCycle\":11,\"playableObjects\":"
+                + "{\"card\":{\"zone\":\"hand\",\"kind\":\"spell\",\"abilityIds\":[\"id-b\"]}}}").getAsJsonObject();
+        JsonObject c = JsonParser.parseString("{\"turn\":1,\"gameCycle\":11,\"playableObjects\":"
+                + "{\"card\":{\"zone\":\"command\",\"kind\":\"spell\",\"abilityIds\":[\"id-b\"]}}}").getAsJsonObject();
+        check(BridgeAutoClient.stateSig(a).equals(BridgeAutoClient.stateSig(b)),
+                "auto client state signature ignores gameCycle and ephemeral abilityIds");
+        check(!BridgeAutoClient.stateSig(a).equals(BridgeAutoClient.stateSig(c)),
+                "auto client state signature still changes when a playable zone changes");
+
+        PromptLoopGuard prompts = new PromptLoopGuard(3, 10000);
+        prompts.observe("SELECT|Play instants and activated abilities", 1000);
+        prompts.observe("SELECT|Play instants and activated abilities", 1001);
+        prompts.observe("SELECT|Play instants and activated abilities", 1002);
+        prompts.reset();
+        prompts.observe("SELECT|Play instants and activated abilities", 1003);
+        check(!prompts.tripped("SELECT|Play instants and activated abilities", 1004),
+                "PromptLoopGuard.reset clears accumulated counts after game progress");
     }
 
     private static void testRecorder(Path temp) throws Exception {

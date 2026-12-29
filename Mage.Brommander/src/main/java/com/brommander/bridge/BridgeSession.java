@@ -15,6 +15,7 @@ import mage.game.GameOptions;
 import mage.game.events.Listener;
 import mage.game.events.PlayerQueryEvent;
 import mage.game.events.TableEvent;
+import mage.game.stack.StackObject;
 import mage.game.match.MatchOptions;
 import mage.game.mulligan.MulliganType;
 import mage.player.ai.ComputerPlayer7;
@@ -84,6 +85,7 @@ public final class BridgeSession {
     private final PromptLoopGuard promptLoopGuard = new PromptLoopGuard(
             Integer.getInteger("brommander.promptLoopLimit", 150),
             Long.getLong("brommander.promptLoopWindowMs", 10000L));
+    private volatile String lastPromptProgress = "";
     private ScheduledExecutorService watchdog;
     private static final long WATCHDOG_TIMEOUT_MS = Long.getLong("brommander.watchdogMs", 150_000L);
 
@@ -616,6 +618,42 @@ public final class BridgeSession {
         }
     }
 
+    private void resetPromptLoopOnProgress() {
+        String key = promptProgressKey();
+        if (!key.equals(lastPromptProgress)) {
+            lastPromptProgress = key;
+            promptLoopGuard.reset();
+        }
+    }
+
+    private String promptProgressKey() {
+        StringBuilder sb = new StringBuilder();
+        try {
+            sb.append(game.getTurnNum()).append('|').append(game.getTurnStepType())
+                    .append('|').append(game.getState().getActivePlayerId())
+                    .append('|').append(game.getState().getPriorityPlayerId())
+                    .append('|').append(game.getStack().size());
+            for (StackObject so : game.getStack()) {
+                if (so != null) {
+                    sb.append(':').append(so.getId());
+                }
+            }
+            for (Player p : game.getState().getPlayers().values()) {
+                if (p == null) {
+                    continue;
+                }
+                sb.append('|').append(p.getId())
+                        .append('=').append(p.getLife())
+                        .append('/').append(p.getHand() != null ? p.getHand().size() : 0)
+                        .append('/').append(p.getLibrary() != null ? p.getLibrary().size() : 0)
+                        .append('/').append(p.getGraveyard() != null ? p.getGraveyard().size() : 0);
+            }
+            sb.append('|').append(game.getBattlefield().getAllPermanents().size());
+        } catch (Throwable ignore) {
+        }
+        return sb.toString();
+    }
+
     private void onQuery(PlayerQueryEvent event) {
         if (event == null || game == null || humanId == null) {
             return;
@@ -632,6 +670,11 @@ public final class BridgeSession {
             }
             // Guard against a runaway prompt loop (same prompt repeated hundreds
             // of times by a confused engine/client) before it floods the table.
+            // Reset the counters whenever the game made meaningful progress
+            // (turn/step/stack/life/zone counts). The AI matrix advances many
+            // turns in <10 s; identical prompt text across different steps is
+            // normal fast play, not a loop.
+            resetPromptLoopOnProgress();
             String loopKey = event.getQueryType() + "|" + BridgeJson.clean(event.getMessage());
             if (promptLoopGuard.tripped(loopKey, System.currentTimeMillis())) {
                 abortWithError("prompt_loop", "loop_detected",

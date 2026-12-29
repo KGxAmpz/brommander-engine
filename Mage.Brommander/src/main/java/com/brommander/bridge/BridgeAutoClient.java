@@ -505,27 +505,38 @@ final class BridgeAutoClient extends WebSocketClient {
         sendString(qid, value);
     }
 
+    /**
+     * Decides whether a PICK_TARGET prompt should be skipped (false response)
+     * instead of choosing a target. XMage sets required=false both for genuine
+     * optional targets (single optional targets are formatted "Select up to
+     * one ...") and for mandatory spell/ability targets, because the player may
+     * cancel the cast/activation before confirming. Treating every
+     * required=false single target as optional made the auto client cancel
+     * Chaos Warp, Mortify, Momentary Blink, etc. forever.
+     */
+    static boolean skipPickTarget(boolean required, String message) {
+        if (required) {
+            return false;
+        }
+        String msg = message == null ? "" : message;
+        Matcher m = Pattern.compile("selected\\s+(\\d+)\\s+of\\s+(\\d+)(?:,\\s*min\\s+(\\d+))?").matcher(msg);
+        if (m.find()) {
+            int selectedSoFar = Integer.parseInt(m.group(1));
+            int minTargets = m.group(3) == null ? 0 : Integer.parseInt(m.group(3));
+            return minTargets <= 0 || selectedSoFar >= minTargets;
+        }
+        if (msg.toLowerCase(Locale.ROOT).contains(" up to ")) {
+            return true; // "Select up to one ..." optional single target
+        }
+        return false; // "Select a permanent" etc: mandatory target, choose one
+    }
+
     private void handlePickTarget(String qid, JsonObject q) {
         boolean required = optBool(q, "required");
-        // Multi-target spells (e.g. Ghostly Flicker: two targets) report
-        // required=false once the player may click Done, but still require the
-        // minimum target count printed in the prompt ("selected 0 of 2, min 2").
         String msg = optString(q, "message", "");
-        int minTargets = 0;
-        if (!required) {
-            Matcher m = Pattern.compile("selected\\s+(\\d+)\\s+of\\s+(\\d+)(?:,\\s*min\\s+(\\d+))?").matcher(msg);
-            if (m.find()) {
-                int selectedSoFar = Integer.parseInt(m.group(1));
-                minTargets = m.group(3) == null ? 0 : Integer.parseInt(m.group(3));
-                if (minTargets <= 0 || selectedSoFar >= minTargets) {
-                    sendBool(qid, false);
-                    return;
-                }
-            } else {
-                // Finish single optional selection (Done) or skip optional targets.
-                sendBool(qid, false);
-                return;
-            }
+        if (skipPickTarget(required, msg)) {
+            sendBool(qid, false);
+            return;
         }
         Set<String> chosen = new HashSet<>(stringList(q.get("chosenTargets")));
         if (chosen.isEmpty() && q.has("options") && q.get("options").isJsonObject()) {
@@ -567,7 +578,7 @@ final class BridgeAutoClient extends WebSocketClient {
         }
     }
 
-    private String stateSig(JsonObject st) {
+    static String stateSig(JsonObject st) {
         if (st == null) {
             return "";
         }
@@ -575,6 +586,18 @@ final class BridgeAutoClient extends WebSocketClient {
         // moved; keep it out of the "did my action change anything" hash.
         JsonObject copy = st.deepCopy();
         copy.remove("gameCycle");
+        // playableObjects abilityIds are fresh UUIDs on every state snapshot
+        // even when the game state is identical; keeping them cleared the
+        // tried-this-priority set and caused infinite retry loops after a
+        // cancelled cast.
+        if (copy.has("playableObjects") && copy.get("playableObjects").isJsonObject()) {
+            JsonObject playable = copy.getAsJsonObject("playableObjects");
+            for (String key : new ArrayList<>(playable.keySet())) {
+                if (playable.has(key) && playable.get(key).isJsonObject()) {
+                    playable.getAsJsonObject(key).remove("abilityIds");
+                }
+            }
+        }
         return String.valueOf(copy.toString().hashCode());
     }
 
