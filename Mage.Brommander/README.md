@@ -101,11 +101,11 @@ bundled deck can be passed by id (`Yuna_Liv`, `Prosper_KG`, `Ranar_Rainbow`,
 `Oloro_Raussie`). Default arguments are `Yuna_Liv` vs `Prosper_KG`:
 
 ```powershell
-# from bridge/
+# from the main repo root (after scripts\setup_env.ps1)
 # fast import check (card scan + XMage deck import only; ~15-20 s)
-mvn -q compile exec:java "-Dexec.mainClass=com.brommander.bridge.DeckCheck" "-Dexec.args=Yuna_Liv Prosper_KG Ranar_Rainbow Oloro_Raussie"
+mvn -q -f engine\Mage.Brommander\pom.xml compile exec:java "-Dexec.mainClass=com.brommander.bridge.DeckCheck" "-Dexec.args=Yuna_Liv Prosper_KG Ranar_Rainbow Oloro_Raussie"
 # scripted WebSocket human plays a whole game against the AI, then exits
-mvn -q compile exec:java "-Dexec.mainClass=com.brommander.bridge.BridgeSelfTest" "-Dexec.args=Yuna_Liv Prosper_KG"
+mvn -q -f engine\Mage.Brommander\pom.xml compile exec:java "-Dexec.mainClass=com.brommander.bridge.BridgeSelfTest" "-Dexec.args=Yuna_Liv Prosper_KG"
 ```
 
 Deck files are MTGJSON-style JSON; XMage names modal DFCs and adventure cards
