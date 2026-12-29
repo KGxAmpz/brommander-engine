@@ -16,6 +16,7 @@ import mage.constants.PhaseStep;
 import mage.constants.RangeOfInfluence;
 import mage.constants.Zone;
 import mage.game.CommanderDuel;
+import mage.game.ExileZone;
 import mage.game.CommanderDuelMatch;
 import mage.game.CommanderFreeForAll;
 import mage.game.CommanderFreeForAllMatch;
@@ -173,6 +174,8 @@ public final class RulesHarness implements AutoCloseable {
         final Map<Integer, List<String>> blockScript = new LinkedHashMap<>();
         final Map<String, String> blockAssignments = new HashMap<>();
         final Map<String, Boolean> askOverrides = new LinkedHashMap<>();
+        final List<String> choiceQueue = new ArrayList<>();
+        final Map<String, String> choiceOverrides = new LinkedHashMap<>();
         Integer amountOverride = null;
 
         Seat(String name) {
@@ -237,6 +240,20 @@ public final class RulesHarness implements AutoCloseable {
             return a;
         }
 
+        /** Play a land or cast a spell from exile (e.g. Act on Impulse / Light Up the Stage). */
+        public ScriptAction playFromExile(String cardName) {
+            ScriptAction a = new ScriptAction("play_exile:" + cardName, "play_exile", cardName);
+            actions.add(a);
+            return a;
+        }
+
+        /** Cast a nonland card from exile (e.g. an impulse-exiled spell). */
+        public ScriptAction castFromExile(String cardName) {
+            ScriptAction a = new ScriptAction("cast_exile:" + cardName, "cast_exile", cardName);
+            actions.add(a);
+            return a;
+        }
+
         /** Preferred target names consumed in order by PICK_TARGET queries. */
         public Seat targets(String... names) {
             Collections.addAll(this.targetQueue, names);
@@ -262,6 +279,21 @@ public final class RulesHarness implements AutoCloseable {
         /** Override the automatic ASK answer for prompts whose message contains {@code messagePart}. */
         public Seat ask(String messagePart, boolean answer) {
             this.askOverrides.put(messagePart.toLowerCase(Locale.ROOT), answer);
+            return this;
+        }
+
+        /**
+         * Choose the first CHOOSE_CHOICE option whose key or label contains
+         * {@code labelPart}; consumed when a matching choice is offered.
+         */
+        public Seat choose(String labelPart) {
+            this.choiceQueue.add(labelPart);
+            return this;
+        }
+
+        /** Choose {@code labelPart} for CHOOSE_CHOICE prompts whose message contains {@code messagePart}. */
+        public Seat chooseWhen(String messagePart, String labelPart) {
+            this.choiceOverrides.put(messagePart.toLowerCase(Locale.ROOT), labelPart);
             return this;
         }
 
@@ -588,7 +620,9 @@ public final class RulesHarness implements AutoCloseable {
             throw new IllegalArgumentException("Unknown XMage card: " + cleanName);
         }
         Card card = info.createCard();
-        card.setZone(zone, game);
+        // Battlefield/stack zones require the real side card for double-faced
+        // cards (XMage throws if the main card is put there directly).
+        mage.util.CardUtil.getDefaultCardSideForBattlefield(game, card).setZone(zone, game);
         return new SetupCard(cleanName, card, zone, tapped);
     }
 
@@ -733,11 +767,21 @@ public final class RulesHarness implements AutoCloseable {
                 }
                 case CHOOSE_CHOICE: {
                     task.choices = new ArrayList<>();
+                    task.choiceLabels = new LinkedHashMap<>();
                     if (ev.getChoice() != null) {
+                        if (ev.getChoice().getMessage() != null && task.message.isEmpty()) {
+                            task.message = ev.getChoice().getMessage();
+                        }
                         if (ev.getChoice().isKeyChoice() && ev.getChoice().getKeyChoices() != null) {
-                            task.choices.addAll(ev.getChoice().getKeyChoices().keySet());
+                            for (Map.Entry<String, String> ce : ev.getChoice().getKeyChoices().entrySet()) {
+                                task.choices.add(ce.getKey());
+                                task.choiceLabels.put(ce.getKey(), ce.getValue() == null ? "" : ce.getValue());
+                            }
                         } else if (ev.getChoice().getChoices() != null) {
-                            task.choices.addAll(ev.getChoice().getChoices());
+                            for (String c : ev.getChoice().getChoices()) {
+                                task.choices.add(c);
+                                task.choiceLabels.put(c, c == null ? "" : c);
+                            }
                         }
                     }
                     break;
@@ -845,6 +889,7 @@ public final class RulesHarness implements AutoCloseable {
         Map<String, Set<String>> manaSourceColors = new HashMap<>();
         List<String> manaNeeds = new ArrayList<>();
         List<String> choices = new ArrayList<>();
+        Map<String, String> choiceLabels = new LinkedHashMap<>();
         List<String> abilityIds = new ArrayList<>();
         List<String[]> modes = new ArrayList<>();
         String multiDefault = "";
@@ -975,6 +1020,28 @@ public final class RulesHarness implements AutoCloseable {
         if (t.choices.isEmpty()) {
             return "";
         }
+        Seat seat = seats.get(t.playerName);
+        if (seat != null) {
+            String lowMsg = t.message == null ? "" : t.message.toLowerCase(Locale.ROOT);
+            for (Map.Entry<String, String> e : seat.choiceOverrides.entrySet()) {
+                if (lowMsg.contains(e.getKey())) {
+                    String key = findChoiceKey(t, e.getValue());
+                    if (key != null) {
+                        return key;
+                    }
+                    errors.add("scripted choice not offered for " + t.playerName + ": " + e.getValue()
+                            + " (message: " + clip(t.message) + ", choices: " + t.choices + ")");
+                    break;
+                }
+            }
+            if (!seat.choiceQueue.isEmpty()) {
+                String key = findChoiceKey(t, seat.choiceQueue.get(0));
+                if (key != null) {
+                    seat.choiceQueue.remove(0);
+                    return key;
+                }
+            }
+        }
         for (String c : t.choices) {
             String low = c == null ? "" : c.trim().toLowerCase(Locale.ROOT);
             if (!low.equals("cancel") && !low.equals("done") && !low.startsWith("cancel")) {
@@ -982,6 +1049,21 @@ public final class RulesHarness implements AutoCloseable {
             }
         }
         return t.choices.get(0);
+    }
+
+    private String findChoiceKey(QueryTask t, String labelPart) {
+        String want = labelPart == null ? "" : labelPart.trim().toLowerCase(Locale.ROOT);
+        if (want.isEmpty()) {
+            return null;
+        }
+        for (String key : t.choices) {
+            String label = t.choiceLabels.getOrDefault(key, key == null ? "" : key);
+            if ((key != null && key.toLowerCase(Locale.ROOT).contains(want))
+                    || label.toLowerCase(Locale.ROOT).contains(want)) {
+                return key;
+            }
+        }
+        return null;
     }
 
     private void answerPickTarget(QueryTask t, HumanPlayer h) {
@@ -1119,6 +1201,22 @@ public final class RulesHarness implements AutoCloseable {
                 }
                 if (nameEquals(perm.getName(), wanted) && t.playableIds.contains(perm.getId().toString())) {
                     return perm.getId().toString();
+                }
+            }
+            return null;
+        }
+        if ("play_exile".equals(action.kind) || "cast_exile".equals(action.kind)) {
+            for (ExileZone ez : game.getExile().getExileZones()) {
+                for (Card c : ez.getCards(game)) {
+                    if (c == null || !nameEquals(c.getName(), wanted)) {
+                        continue;
+                    }
+                    if ("cast_exile".equals(action.kind) && c.isLand()) {
+                        continue;
+                    }
+                    if (t.playableIds.contains(c.getId().toString())) {
+                        return c.getId().toString();
+                    }
                 }
             }
             return null;
@@ -1550,6 +1648,17 @@ public final class RulesHarness implements AutoCloseable {
         for (Seat s : seats.values()) {
             for (String t : s.targetQueue) {
                 out.add(s.name + ":" + t);
+            }
+        }
+        return out;
+    }
+
+    /** Pending scripted CHOOSE_CHOICE labels that were never consumed. */
+    public List<String> unusedChoices() {
+        List<String> out = new ArrayList<>();
+        for (Seat s : seats.values()) {
+            for (String c : s.choiceQueue) {
+                out.add(s.name + ":" + c);
             }
         }
         return out;

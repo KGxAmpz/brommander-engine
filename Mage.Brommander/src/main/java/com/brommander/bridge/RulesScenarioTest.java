@@ -87,6 +87,14 @@ public final class RulesScenarioTest {
         runScenario("linked_ability_banisher_priest", RulesScenarioTest::linkedAbilityBanisherPriest);
         runScenario("cleanup_hand_size", RulesScenarioTest::cleanupHandSize);
         runScenario("cost_reduction_ruby_medallion", RulesScenarioTest::costReductionRubyMedallion);
+        runScenario("apnap_trigger_order_pod", RulesScenarioTest::apnapTriggerOrderPod);
+        runScenario("multi_blocker_trample_damage", RulesScenarioTest::multiBlockerTrampleDamage);
+        runScenario("multiple_replacement_order", RulesScenarioTest::multipleReplacementOrder);
+        runScenario("impulse_exile_play_chain", RulesScenarioTest::impulseExilePlayChain);
+        runScenario("protection_from_red_pyroclasm", RulesScenarioTest::protectionFromRedPyroclasm);
+        runScenario("legend_rule_state_based", RulesScenarioTest::legendRuleStateBased);
+        runScenario("token_doubling_season", RulesScenarioTest::tokenDoublingSeason);
+        runScenario("battle_siege_defeat", RulesScenarioTest::battleSiegeDefeat);
 
         if (writeFixtures) {
             writeFixtureFile();
@@ -1511,6 +1519,330 @@ public final class RulesScenarioTest {
         }
     }
 
+
+    /**
+     * Multi-seat APNAP trigger ordering: on A's turn, A (at 1 life) and B both
+     * control Blood Artist. A's Shock kills A's own Grizzly Bears, so both
+     * Blood Artists trigger. A's trigger is put on the stack first (active
+     * player), then B's is put on top and resolves first, draining A's last
+     * life; B wins before A's trigger can resolve.
+     */
+    private static void apnapTriggerOrderPod() {
+        try (RulesHarness h = RulesHarness.commanderFreeForAll("A", "B", "C")
+                .startingPlayer("A")
+                .stopOn(1, PhaseStep.POSTCOMBAT_MAIN)) {
+            h.player("A").life(1).battlefield("Mountain", "Grizzly Bears", "Blood Artist")
+                    .hand("Shock").targets("Grizzly Bears", "B");
+            h.player("B").battlefield("Blood Artist").targets("A");
+            h.player("A").cast("Shock");
+            h.run();
+            check(h.invariantIssues().isEmpty(), "invariants: " + h.invariantIssues());
+            check(h.errors().isEmpty(), "harness errors: " + h.errors());
+            check(h.unfiredActions().isEmpty(), "actions fired: " + h.unfiredActions());
+            check(h.unusedTargets().isEmpty(), "targets consumed: " + h.unusedTargets());
+            JsonObject st = h.finalState("B");
+            check(h.game().getPlayer(h.id("A")).hasLost(), "A loses at 0 life before winning the trigger race");
+            check(!h.game().getPlayer(h.id("B")).hasLost() && !h.game().getPlayer(h.id("C")).hasLost(),
+                    "B and C remain alive in the three-seat pod");
+            check(!h.endedNaturally() && !h.game().hasEnded(),
+                    "three-seat pod continues after one seat is eliminated");
+            check(life(st, "A") <= 0, "A life is zero or less (got " + life(st, "A") + ")");
+            check(life(st, "B") >= 41, "B gained life from its Blood Artist trigger (B at " + life(st, "B") + ")");
+            check(life(st, "C") == 40, "C untouched at 40");
+            check(st.has("gameOver") && !st.get("gameOver").getAsBoolean(),
+                    "state gameOver stays false with two seats alive");
+            RulesHarness.Snapshot deadBears = firstSnapshot(h, s ->
+                    zoneCardNames(s.state, "A", "graveyard").contains("Grizzly Bears")
+                            && zoneCardNames(s.state, "A", "graveyard").contains("Shock"));
+            check(deadBears != null, "snapshot recorded Shock and Grizzly Bears in A's graveyard before leave cleanup");
+            RulesHarness.Snapshot stacked = firstSnapshot(h, s -> s.state.has("stack")
+                    && s.state.getAsJsonArray("stack").size() == 2);
+            check(stacked != null, "both Blood Artist triggers were on the stack together");
+            check(h.queryCounts().getOrDefault("PICK_TARGET", 0) >= 3,
+                    "Shock plus both Blood Artist triggers asked for targets: " + h.queryCounts());
+            captureFixtureIfWriting("apnap_trigger_order_pod", h);
+        }
+    }
+
+    /**
+     * Multi-blocker combat + trample damage assignment: Craw Wurm with Rancor
+     * (8/4 trample) attacks into two 1/1 Elves. Default damage assignment deals
+     * lethal (1) to each blocker and tramples 6 to B; both Elves die and the
+     * Wurm survives with 2 damage.
+     */
+    private static void multiBlockerTrampleDamage() {
+        try (RulesHarness h = RulesHarness.commanderDuel("A", "B")
+                .startingPlayer("A")
+                .stopOn(1, PhaseStep.POSTCOMBAT_MAIN)) {
+            h.player("A").battlefield("Forest", "Craw Wurm").hand("Rancor").targets("Craw Wurm");
+            h.player("B").battlefield("Llanowar Elves", "Fyndhorn Elves");
+            h.player("A").cast("Rancor");
+            h.player("A").attackOn(1, "Craw Wurm");
+            h.player("B").blockOn(1, "Llanowar Elves", "Craw Wurm");
+            h.player("B").blockOn(1, "Fyndhorn Elves", "Craw Wurm");
+            h.run();
+            check(h.invariantIssues().isEmpty(), "invariants: " + h.invariantIssues());
+            check(h.errors().isEmpty(), "harness errors: " + h.errors());
+            check(h.unfiredActions().isEmpty(), "actions fired: " + h.unfiredActions());
+            check(h.unusedTargets().isEmpty(), "targets consumed: " + h.unusedTargets());
+            JsonObject st = h.finalState("A");
+            check(zoneCardNames(st, "B", "graveyard").contains("Llanowar Elves"),
+                    "Llanowar Elves blocked and died");
+            check(zoneCardNames(st, "B", "graveyard").contains("Fyndhorn Elves"),
+                    "Fyndhorn Elves blocked and died");
+            JsonObject wurm = findCard(st, "A", "battlefield", "Craw Wurm");
+            check(wurm != null, "Craw Wurm survived the double block");
+            check(wurm != null && intVal(wurm, "damage") == 2,
+                    "Craw Wurm took 2 from the two 1/1 blockers (got "
+                            + (wurm == null ? "?" : intVal(wurm, "damage")) + ")");
+            check(life(st, "B") == 34, "6 trample damage went through (B at " + life(st, "B") + ")");
+            check(life(st, "A") == 40, "A untouched at 40");
+            check(h.queryCounts().getOrDefault("MULTI_AMOUNT", 0) >= 1,
+                    "combat damage assignment used a MULTI_AMOUNT prompt: " + h.queryCounts());
+            RulesHarness.Snapshot combat = firstSnapshot(h, s -> s.state.has("combat")
+                    && !s.state.getAsJsonArray("combat").isEmpty()
+                    && s.state.getAsJsonArray("combat").get(0).getAsJsonObject()
+                    .getAsJsonArray("blockers").size() == 2);
+            check(combat != null, "combat snapshot showed two blockers on the attacker");
+            captureFixtureIfWriting("multi_blocker_trample_damage", h);
+        }
+    }
+
+    /**
+     * Multiple replacement effects (CR 616): Battlegrowth puts one +1/+1
+     * counter on Grizzly Bears with both Doubling Season and Hardened Scales
+     * out. A chooses Hardened Scales first (1 -> 2), then Doubling Season
+     * doubles to 4 counters (Bears becomes 6/6).
+     */
+    private static void multipleReplacementOrder() {
+        try (RulesHarness h = RulesHarness.commanderDuel("A", "B")
+                .startingPlayer("A")
+                .stopOn(1, PhaseStep.POSTCOMBAT_MAIN)) {
+            h.player("A").battlefield("Forest", "Doubling Season", "Hardened Scales", "Grizzly Bears")
+                    .hand("Battlegrowth")
+                    .choose("Hardened Scales");
+            h.player("A").cast("Battlegrowth");
+            h.run();
+            check(h.invariantIssues().isEmpty(), "invariants: " + h.invariantIssues());
+            check(h.errors().isEmpty(), "harness errors: " + h.errors());
+            check(h.unfiredActions().isEmpty(), "actions fired: " + h.unfiredActions());
+            check(h.unusedChoices().isEmpty(), "choices consumed: " + h.unusedChoices());
+            JsonObject st = h.finalState("A");
+            JsonObject bears = findCard(st, "A", "battlefield", "Grizzly Bears");
+            check(bears != null, "Grizzly Bears on battlefield");
+            check(bears != null && "6".equals(RulesInvariants.str(bears, "power"))
+                            && "6".equals(RulesInvariants.str(bears, "toughness")),
+                    "Hardened Scales then Doubling Season yielded four +1/+1 counters (P/T "
+                            + (bears == null ? "?" : RulesInvariants.str(bears, "power") + "/"
+                            + RulesInvariants.str(bears, "toughness")) + ")");
+            check(counterCount(bears, "+1/+1") == 4,
+                    "four +1/+1 counters on Bears (got " + counterCount(bears, "+1/+1") + ")");
+            check(zoneCardNames(st, "A", "graveyard").contains("Battlegrowth"),
+                    "Battlegrowth in graveyard");
+            check(h.queryCounts().getOrDefault("CHOOSE_CHOICE", 0) >= 1,
+                    "replacement order asked through CHOOSE_CHOICE: " + h.queryCounts());
+            check(life(st, "A") == 40 && life(st, "B") == 40, "life totals unchanged");
+            captureFixtureIfWriting("multiple_replacement_order", h);
+        }
+    }
+
+    /**
+     * Impulse-exile play chain: Act on Impulse exiles the top three Mountains.
+     * A plays one of those Mountains from exile (using the turn's land drop),
+     * leaving two in exile and four cards in the library after the draw-less
+     * turn start state.
+     */
+    private static void impulseExilePlayChain() {
+        try (RulesHarness h = RulesHarness.commanderDuel("A", "B")
+                .startingPlayer("A")
+                .stopOn(1, PhaseStep.POSTCOMBAT_MAIN)) {
+            h.player("A").battlefield("Mountain", "Mountain", "Mountain", "Mountain")
+                    .hand("Act on Impulse")
+                    .library("Mountain", "Mountain", "Mountain", "Mountain");
+            h.player("A").cast("Act on Impulse");
+            h.player("A").playFromExile("Mountain").when(w -> w.stackEmpty());
+            h.run();
+            check(h.invariantIssues().isEmpty(), "invariants: " + h.invariantIssues());
+            check(h.errors().isEmpty(), "harness errors: " + h.errors());
+            check(h.unfiredActions().isEmpty(), "actions fired: " + h.unfiredActions());
+            JsonObject st = h.finalState("A");
+            check(zoneCardNames(st, "A", "graveyard").contains("Act on Impulse"),
+                    "Act on Impulse in graveyard");
+            check(countOf(zoneCardNames(st, "A", "battlefield"), "Mountain") == 5,
+                    "battlefield grew from 4 to 5 Mountains (got "
+                            + countOf(zoneCardNames(st, "A", "battlefield"), "Mountain") + ")");
+            check(countOf(zoneCardNames(st, "A", "exile"), "Mountain") == 2,
+                    "two exiled Mountains remain after playing one (exile: "
+                            + zoneCardNames(st, "A", "exile") + ")");
+            JsonObject pa = player(st, "A");
+            check(pa != null && intVal(pa, "libraryCount") == 1,
+                    "one card left in library after exiling three and drawing/playing none (got "
+                            + (pa == null ? "?" : intVal(pa, "libraryCount")) + ")");
+            check(handCardNames(st).isEmpty(), "hand empty after playing the exiled land");
+            RulesHarness.Snapshot exiled3 = firstSnapshot(h, s -> countOf(zoneCardNames(s.state, "A", "exile"),
+                    "Mountain") == 3);
+            check(exiled3 != null, "snapshot observed Act on Impulse exiling three cards before the land play");
+            check(h.queryCounts().getOrDefault("PLAY_MANA", 0) >= 3,
+                    "Act on Impulse cost {2}{R} paid through mana prompts: " + h.queryCounts());
+            captureFixtureIfWriting("impulse_exile_play_chain", h);
+        }
+    }
+
+    /**
+     * Protection from red: Pyroclasm deals 2 damage to each creature. Silver
+     * Knight (2/2 protection from red) takes no damage and survives, while
+     * Grizzly Bears (2/2) dies.
+     */
+    private static void protectionFromRedPyroclasm() {
+        try (RulesHarness h = RulesHarness.commanderDuel("A", "B")
+                .startingPlayer("A")
+                .stopOn(1, PhaseStep.POSTCOMBAT_MAIN)) {
+            h.player("A").battlefield("Mountain", "Mountain").hand("Pyroclasm");
+            h.player("B").battlefield("Silver Knight", "Grizzly Bears");
+            h.player("A").cast("Pyroclasm");
+            h.run();
+            check(h.invariantIssues().isEmpty(), "invariants: " + h.invariantIssues());
+            check(h.errors().isEmpty(), "harness errors: " + h.errors());
+            check(h.unfiredActions().isEmpty(), "actions fired: " + h.unfiredActions());
+            JsonObject st = h.finalState("A");
+            check(zoneCardNames(st, "B", "graveyard").contains("Grizzly Bears"),
+                    "Grizzly Bears died to Pyroclasm");
+            check(zoneCardNames(st, "B", "battlefield").contains("Silver Knight"),
+                    "Silver Knight survived due to protection from red");
+            JsonObject knight = findCard(st, "B", "battlefield", "Silver Knight");
+            check(knight != null && intVal(knight, "damage") == 0,
+                    "Silver Knight took no damage (got "
+                            + (knight == null ? "?" : intVal(knight, "damage")) + ")");
+            check(!zoneCardNames(st, "B", "graveyard").contains("Silver Knight"),
+                    "Silver Knight is not in the graveyard");
+            check(zoneCardNames(st, "A", "graveyard").contains("Pyroclasm"),
+                    "Pyroclasm in A graveyard");
+            check(life(st, "A") == 40 && life(st, "B") == 40, "life totals unchanged");
+            captureFixtureIfWriting("protection_from_red_pyroclasm", h);
+        }
+    }
+
+    /**
+     * Legend rule state-based action: A controls two copies of legendary
+     * Isamaru, Hound of Konda; the engine asks which to keep and puts the
+     * other into the graveyard before the first main phase.
+     */
+    private static void legendRuleStateBased() {
+        try (RulesHarness h = RulesHarness.commanderDuel("A", "B")
+                .startingPlayer("A")
+                .stopOn(1, PhaseStep.PRECOMBAT_MAIN)) {
+            h.player("A").battlefield("Isamaru, Hound of Konda", "Isamaru, Hound of Konda");
+            h.run();
+            check(h.invariantIssues().isEmpty(), "invariants: " + h.invariantIssues());
+            check(h.errors().isEmpty(), "harness errors: " + h.errors());
+            check(h.unfiredActions().isEmpty(), "actions fired: " + h.unfiredActions());
+            JsonObject st = h.finalState("A");
+            check(countOf(zoneCardNames(st, "A", "battlefield"), "Isamaru, Hound of Konda") == 1,
+                    "exactly one Isamaru remains on the battlefield");
+            check(countOf(zoneCardNames(st, "A", "graveyard"), "Isamaru, Hound of Konda") == 1,
+                    "the other Isamaru was put into the graveyard by the legend rule");
+            check(zoneCardNames(st, "A", "graveyard").size() == 1,
+                    "only the legendary duplicate is in the graveyard");
+            JsonObject isamaru = findCard(st, "A", "battlefield", "Isamaru, Hound of Konda");
+            check(isamaru != null && "2".equals(RulesInvariants.str(isamaru, "power"))
+                            && "2".equals(RulesInvariants.str(isamaru, "toughness")),
+                    "kept Isamaru is a 2/2");
+            check(h.queryCounts().getOrDefault("PICK_TARGET", 0) >= 1,
+                    "legend rule prompted a keep choice: " + h.queryCounts());
+            captureFixtureIfWriting("legend_rule_state_based", h);
+        }
+    }
+
+    /**
+     * Token creation replacement: Doubling Season doubles Raise the Alarm's
+     * two 1/1 Soldier tokens to four.
+     */
+    private static void tokenDoublingSeason() {
+        try (RulesHarness h = RulesHarness.commanderDuel("A", "B")
+                .startingPlayer("A")
+                .stopOn(1, PhaseStep.POSTCOMBAT_MAIN)) {
+            h.player("A").battlefield("Plains", "Plains", "Doubling Season").hand("Raise the Alarm");
+            h.player("A").cast("Raise the Alarm");
+            h.run();
+            check(h.invariantIssues().isEmpty(), "invariants: " + h.invariantIssues());
+            check(h.errors().isEmpty(), "harness errors: " + h.errors());
+            check(h.unfiredActions().isEmpty(), "actions fired: " + h.unfiredActions());
+            JsonObject st = h.finalState("A");
+            int soldiers = 0;
+            JsonObject pa = player(st, "A");
+            if (pa != null && pa.has("battlefield")) {
+                for (JsonElement ce : pa.getAsJsonArray("battlefield")) {
+                    if (ce.isJsonObject() && boolVal(ce.getAsJsonObject(), "isToken")) {
+                        String nm = RulesInvariants.str(ce.getAsJsonObject(), "name");
+                        if (nm.toLowerCase(java.util.Locale.ROOT).contains("soldier")) {
+                            soldiers++;
+                        }
+                    }
+                }
+            }
+            check(soldiers == 4, "Doubling Season created four Soldier tokens (got " + soldiers + ")");
+            check(zoneCardNames(st, "A", "battlefield").contains("Doubling Season"),
+                    "Doubling Season remains on the battlefield");
+            check(zoneCardNames(st, "A", "graveyard").contains("Raise the Alarm"),
+                    "Raise the Alarm in graveyard");
+            check(life(st, "A") == 40 && life(st, "B") == 40, "life totals unchanged");
+            captureFixtureIfWriting("token_doubling_season", h);
+        }
+    }
+
+    /**
+     * Battle / Siege: Invasion of Dominaria enters with five defense counters
+     * (B protects it in a duel) and gains 4 life / draws a card on ETB. Two
+     * Lightning Bolts deal 6 total damage, removing the last defense counter;
+     * the defeated trigger exiles it and casts Serra Faithkeeper transformed
+     * (4/4 flying vigilance).
+     */
+    private static void battleSiegeDefeat() {
+        try (RulesHarness h = RulesHarness.commanderDuel("A", "B")
+                .startingPlayer("A")
+                .stopOn(1, PhaseStep.POSTCOMBAT_MAIN)) {
+            h.player("A").battlefield("Plains", "Plains", "Mountain", "Mountain", "Mountain")
+                    .hand("Invasion of Dominaria", "Lightning Bolt", "Lightning Bolt")
+                    .targets("Invasion of Dominaria", "Invasion of Dominaria");
+            h.player("A").cast("Invasion of Dominaria");
+            h.player("A").cast("Lightning Bolt").when(w -> w.stackEmpty());
+            h.player("A").cast("Lightning Bolt").when(w -> w.stackEmpty());
+            h.run();
+            check(h.invariantIssues().isEmpty(), "invariants: " + h.invariantIssues());
+            check(h.errors().isEmpty(), "harness errors: " + h.errors());
+            check(h.unfiredActions().isEmpty(), "actions fired: " + h.unfiredActions());
+            check(h.unusedTargets().isEmpty(), "targets consumed: " + h.unusedTargets());
+            JsonObject st = h.finalState("A");
+            check(zoneCardNames(st, "A", "battlefield").contains("Serra Faithkeeper"),
+                    "defeated Invasion returned transformed as Serra Faithkeeper: "
+                            + zoneCardNames(st, "A", "battlefield"));
+            check(!zoneCardNames(st, "A", "battlefield").contains("Invasion of Dominaria"),
+                    "front face is no longer on the battlefield");
+            JsonObject serra = findCard(st, "A", "battlefield", "Serra Faithkeeper");
+            check(serra != null && boolVal(serra, "isCreature"),
+                    "Serra Faithkeeper is a creature permanent");
+            check(serra != null && "4".equals(RulesInvariants.str(serra, "power"))
+                            && "4".equals(RulesInvariants.str(serra, "toughness")),
+                    "Serra Faithkeeper is 4/4");
+            check(life(st, "A") == 44, "Invasion's ETB gained 4 life (A at " + life(st, "A") + ")");
+            check(life(st, "B") == 40, "B untouched at 40");
+            check(handCardNames(st).contains("Mountain"),
+                    "Invasion's ETB drew a card (hand: " + handCardNames(st) + ")");
+            JsonObject pa = player(st, "A");
+            check(pa != null && intVal(pa, "libraryCount") == 29,
+                    "one card drawn from the 30-card library (got "
+                            + (pa == null ? "?" : intVal(pa, "libraryCount")) + ")");
+            check(countOf(zoneCardNames(st, "A", "graveyard"), "Lightning Bolt") == 2,
+                    "both Lightning Bolts in A graveyard");
+            check(zoneCardNames(st, "A", "exile").isEmpty(),
+                    "no cards left in A's exile after the transformed cast");
+            RulesHarness.Snapshot battle = firstSnapshot(h,
+                    s -> findCard(s.state, "A", "battlefield", "Invasion of Dominaria") != null);
+            check(battle != null, "snapshot observed Invasion of Dominaria on the battlefield before defeat");
+            captureFixtureIfWriting("battle_siege_defeat", h);
+        }
+    }
+
     // ------------------------------------------------------------------
     // Replay fixture export (real engine states consumed by Godot tests)
     // ------------------------------------------------------------------
@@ -1685,6 +2017,59 @@ public final class RulesScenarioTest {
                 addFixture(scenario, "cost_reduction_ruby_medallion_cast", h, h.finalState("A"), "A");
                 break;
             }
+            case "apnap_trigger_order_pod": {
+                addFixture(scenario, "apnap_trigger_order_a_lost", h, h.finalState("B"), "B");
+                break;
+            }
+            case "multi_blocker_trample_damage": {
+                RulesHarness.Snapshot combat = firstSnapshot(h, s -> s.state.has("combat")
+                        && !s.state.getAsJsonArray("combat").isEmpty()
+                        && s.state.getAsJsonArray("combat").get(0).getAsJsonObject()
+                        .getAsJsonArray("blockers").size() == 2);
+                if (combat != null) {
+                    addFixture(scenario, "multi_blocker_combat", h, combat.state, combat.viewerName);
+                }
+                addFixture(scenario, "multi_blocker_trample_after_combat", h, h.finalState("A"), "A");
+                break;
+            }
+            case "multiple_replacement_order": {
+                addFixture(scenario, "multiple_replacement_counters", h, h.finalState("A"), "A");
+                break;
+            }
+            case "impulse_exile_play_chain": {
+                addFixture(scenario, "impulse_exile_after_play", h, h.finalState("A"), "A");
+                break;
+            }
+            case "protection_from_red_pyroclasm": {
+                addFixture(scenario, "protection_from_red_after_pyroclasm", h, h.finalState("A"), "A");
+                break;
+            }
+            case "legend_rule_state_based": {
+                addFixture(scenario, "legend_rule_one_kept", h, h.finalState("A"), "A");
+                break;
+            }
+            case "token_doubling_season": {
+                addFixture(scenario, "token_doubling_four_soldiers", h, h.finalState("A"), "A");
+                break;
+            }
+            case "battle_siege_defeat": {
+                RulesHarness.Snapshot handPlayable = firstSnapshot(h, s -> {
+                    String id = handCardId(s.state, "Invasion of Dominaria");
+                    return id != null && s.state.has("playableObjects")
+                            && s.state.get("playableObjects").isJsonObject()
+                            && s.state.getAsJsonObject("playableObjects").has(id);
+                });
+                if (handPlayable != null) {
+                    addFixture(scenario, "battle_in_hand_playable", h, handPlayable.state, handPlayable.viewerName);
+                }
+                RulesHarness.Snapshot battle = firstSnapshot(h,
+                        s -> findCard(s.state, "A", "battlefield", "Invasion of Dominaria") != null);
+                if (battle != null) {
+                    addFixture(scenario, "battle_siege_before_damage", h, battle.state, battle.viewerName);
+                }
+                addFixture(scenario, "battle_transform_after_defeat", h, h.finalState("A"), "A");
+                break;
+            }
             default:
                 break;
         }
@@ -1760,6 +2145,21 @@ public final class RulesScenarioTest {
         return out;
     }
 
+    private static String handCardId(JsonObject state, String name) {
+        if (state == null || !state.has("myHand") || !state.get("myHand").isJsonArray()) {
+            return null;
+        }
+        for (JsonElement ce : state.getAsJsonArray("myHand")) {
+            if (ce.isJsonObject()) {
+                JsonObject c = ce.getAsJsonObject();
+                if (name.equals(RulesInvariants.str(c, "name"))) {
+                    return RulesInvariants.str(c, "id");
+                }
+            }
+        }
+        return null;
+    }
+
     private static void runScenario(String name, Runnable body) {
         System.out.println("[scenario] " + name);
         int beforeChecks = checks;
@@ -1779,6 +2179,34 @@ public final class RulesScenarioTest {
             failed++;
             failures.add(label);
         }
+    }
+
+    private static int countOf(List<String> list, String value) {
+        int n = 0;
+        for (String s : list) {
+            if (value.equals(s)) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    private static int counterCount(JsonObject card, String namePart) {
+        if (card == null || !card.has("counters") || !card.get("counters").isJsonArray()) {
+            return 0;
+        }
+        int total = 0;
+        for (JsonElement ce : card.getAsJsonArray("counters")) {
+            if (!ce.isJsonObject()) {
+                continue;
+            }
+            JsonObject co = ce.getAsJsonObject();
+            String nm = RulesInvariants.str(co, "name");
+            if (nm != null && nm.contains(namePart)) {
+                total += Math.max(0, intVal(co, "count"));
+            }
+        }
+        return total;
     }
 
     // ------------------------------------------------------------------

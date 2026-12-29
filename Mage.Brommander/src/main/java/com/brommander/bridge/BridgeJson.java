@@ -930,7 +930,12 @@ public final class BridgeJson {
                 if (ability instanceof SpellAbility && !canPayWithPositiveX(ability, priorityPlayer, game)) {
                     continue;
                 }
-                UUID oid = ability.getSourceId();
+                // Double-faced cards (battles, transforming creatures, MDFCs)
+                // expose abilities keyed by a side-card id while the zones and
+                // hand view are keyed by the main card id. Normalize to the main
+                // card so the client can map the playable to its zone and so
+                // clicking it sends the id XMage's priority handler expects.
+                UUID oid = playableObjectId(game, ability.getSourceId());
                 String key = oid.toString();
                 JsonObject po = byObject.get(key);
                 if (po == null) {
@@ -983,6 +988,33 @@ public final class BridgeJson {
         } catch (Throwable ignore) {
         }
         return out;
+    }
+
+    /** Resolves a playable ability's source id to the main card id for double-faced cards. */
+    static UUID playableObjectId(Game game, UUID sourceId) {
+        if (sourceId == null) {
+            return null;
+        }
+        if (game == null) {
+            return sourceId;
+        }
+        try {
+            Card c = game.getCard(sourceId);
+            if (c == null) {
+                mage.MageObject obj = game.getObject(sourceId);
+                if (obj instanceof Card) {
+                    c = (Card) obj;
+                }
+            }
+            if (c != null) {
+                Card main = c.getMainCard();
+                if (main != null && main.getId() != null) {
+                    return main.getId();
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+        return sourceId;
     }
 
     /**
