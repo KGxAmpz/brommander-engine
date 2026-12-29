@@ -1,5 +1,10 @@
 # XMage — Magic, Another Game Engine
 
+> **Brommander Engine fork:** This branch (`brommander`) is Brommander's modified
+> fork of XMage 1.4.64. It adds the Extraordinary Journey fix and the
+> `Mage.Brommander` bridge module used by the Brommander desktop client (see
+> `Mage.Brommander/README.md`). Upstream XMage documentation follows below.
+
 [![Build Status](https://github.com/magefree/mage/actions/workflows/maven.yml/badge.svg)](https://github.com/magefree/mage/actions/workflows/maven.yml)
 [![Latest release](https://img.shields.io/github/v/release/magefree/mage)](https://github.com/magefree/mage/releases/)
 [![Commits since latest release](https://img.shields.io/github/commits-since/magefree/mage/latest)](https://github.com/magefree/mage/commits/)
