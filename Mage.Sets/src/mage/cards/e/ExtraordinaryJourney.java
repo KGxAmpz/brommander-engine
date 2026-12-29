@@ -80,12 +80,21 @@ class ExtraordinaryJourneyEffect extends OneShotEffect {
 
     @Override
     public boolean apply(Game game, Ability source) {
-        List<Permanent> permanents = source
-                .getTargets().get(0).getTargets()
-                .stream()
-                .map(game::getPermanent)
-                .filter(Objects::nonNull)
-                .collect(Collectors.toList());
+        // X can be 0 (or all targets can be gone on resolution), which leaves the
+        // ability with no target objects at all - do not index into an empty list.
+        List<Permanent> permanents = new java.util.ArrayList<>();
+        if (source.getTargets() != null && !source.getTargets().isEmpty()
+                && source.getTargets().get(0) != null) {
+            permanents = source
+                    .getTargets().get(0).getTargets()
+                    .stream()
+                    .map(game::getPermanent)
+                    .filter(Objects::nonNull)
+                    .collect(Collectors.toList());
+        }
+        if (permanents.isEmpty()) {
+            return false;
+        }
 
         // exile up to X target creatures.
         Effect effect = new ExileTargetEffect().setTargetPointer(new FixedTargets(permanents, game));
@@ -94,11 +103,16 @@ class ExtraordinaryJourneyEffect extends OneShotEffect {
         }
         game.processAction();
 
+        // Tokens cease to exist when they leave the battlefield, so they are not
+        // cards that can be played from exile (and are not in an exile zone).
+        // Only real cards still in exile can be moved to the playable zone.
         Set<Card> cards = permanents
                 .stream()
+                .filter(permanent -> !permanent.isToken())
                 .map(Card::getMainCard)
                 .filter(Objects::nonNull)
                 .filter(card -> game.getState().getZone(card.getId()) == Zone.EXILED)
+                .filter(card -> game.getExile().getCard(card.getId(), game) != null)
                 .collect(Collectors.toSet());
 
         Set<Player> owners = cards
