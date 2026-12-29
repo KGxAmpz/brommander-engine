@@ -97,6 +97,12 @@ public final class BridgeFaultTest {
         check(!actionHit, "LogLoopGuard ignores repeated draws");
         guard.reset();
         actionHit = false;
+        for (int i = 0; i < 12; i++) {
+            actionHit = guard.observe("HostKyle - Ability triggers: Forgotten Ancient [bda] - Whenever a player casts a spell, you may put a +1/+1 counter on Forgotten Ancient [bda].", 1000 + i * 100L);
+        }
+        check(!actionHit, "LogLoopGuard ignores trigger announcement text that quotes casts");
+        guard.reset();
+        actionHit = false;
         for (int i = 0; i < 8; i++) {
             actionHit = guard.observe("TURN " + i + " for Opponent (40 - 40)", 1000 + i * 100L);
         }

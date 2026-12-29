@@ -31,6 +31,12 @@ public final class LogLoopGuard {
             return false;
         }
         String s = message.toLowerCase(Locale.ROOT);
+        // Trigger announcements quote oracle text (e.g. "Whenever a player
+        // casts a spell...") and are not repeated player actions; counting
+        // them tripped loop detection on legitimate Forgotten Ancient triggers.
+        if (s.contains("ability triggers:") || s.contains(" triggered ability")) {
+            return false;
+        }
         return s.contains(" casts ") || s.contains(" activates:")
                 || s.contains(" puts ") && s.contains("onto the stack")
                 || s.contains(" copies ")
