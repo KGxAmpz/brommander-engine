@@ -454,11 +454,26 @@ public final class RulesScenarioTest {
             boolean sawInCommandAtStart = false;
             boolean sawReturnedToCommandAfterShock = false;
             boolean sawRecastOnBattlefield = false;
+            int startTax = -1;
+            int startCount = -1;
+            int returnTax = -1;
+            int returnCount = -1;
+            int finalTax = -1;
+            int finalCount = -1;
             for (RulesHarness.Snapshot s : h.snapshots()) {
                 boolean inCommand = zoneCardNames(s.state, "A", "command").contains("Isamaru, Hound of Konda");
                 boolean onField = zoneCardNames(s.state, "A", "battlefield").contains("Isamaru, Hound of Konda");
                 if (inCommand && !onField) {
                     sawInCommandAtStart = true;
+                    JsonObject cc = findCard(s.state, "A", "command", "Isamaru, Hound of Konda");
+                    if (cc != null && !zoneCardNames(s.state, "A", "graveyard").contains("Shock")) {
+                        startTax = intVal(cc, "commanderTax");
+                        startCount = intVal(cc, "commanderCastCount");
+                    }
+                    if (cc != null && zoneCardNames(s.state, "A", "graveyard").contains("Shock")) {
+                        returnTax = intVal(cc, "commanderTax");
+                        returnCount = intVal(cc, "commanderCastCount");
+                    }
                 }
                 if (inCommand && zoneCardNames(s.state, "A", "graveyard").contains("Shock")) {
                     sawReturnedToCommandAfterShock = true;
@@ -475,12 +490,23 @@ public final class RulesScenarioTest {
                     }
                     if (t == 5 && zoneCardNames(s.state, "A", "graveyard").contains("Shock")) {
                         sawRecastOnBattlefield = true;
+                        JsonObject cc = findCard(s.state, "A", "battlefield", "Isamaru, Hound of Konda");
+                        if (cc != null) {
+                            finalTax = intVal(cc, "commanderTax");
+                            finalCount = intVal(cc, "commanderCastCount");
+                        }
                     }
                 }
             }
             check(sawInCommandAtStart, "commander started in command zone");
             check(sawReturnedToCommandAfterShock, "commander returned to command zone after dying");
             check(sawRecastOnBattlefield, "commander recast for taxed cost with all five lands tapped");
+            check(startTax == 0 && startCount == 0,
+                    "commander tax starts at 0 (got tax=" + startTax + " count=" + startCount + ")");
+            check(returnTax == 2 && returnCount == 1,
+                    "commander tax after first return is +2 for 1 cast (got tax=" + returnTax + " count=" + returnCount + ")");
+            check(finalTax == 4 && finalCount == 2,
+                    "battlefield commander tracks the recast count/tax for the next return (got tax=" + finalTax + " count=" + finalCount + ")");
             check(h.queryCounts().getOrDefault("PLAY_MANA", 0) >= 5,
                     "mana payment steps observed: " + h.queryCounts());
             captureFixtureIfWriting("commander_tax_and_command_zone", h);
@@ -1096,7 +1122,12 @@ public final class RulesScenarioTest {
             if (nighthawk != null) {
                 check(intVal(nighthawk, "damage") == 2, "Nighthawk carries 2 marked damage (got "
                         + intVal(nighthawk, "damage") + ")");
+                String kws = String.valueOf(nighthawk.get("keywords"));
+                check(kws.contains("flying") && kws.contains("deathtouch") && kws.contains("lifelink"),
+                        "Nighthawk exposes current keywords from state: " + kws);
             }
+            JsonObject drake = findCard(st, "B", "graveyard", "Wind Drake");
+            check(drake == null || !drake.has("keywords"), "graveyard cards do not carry battlefield keywords");
             captureFixtureIfWriting("lifelink_deathtouch_block", h);
         }
     }

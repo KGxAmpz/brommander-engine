@@ -13,6 +13,20 @@ import mage.abilities.Ability;
 import mage.abilities.ActivatedAbility;
 import mage.abilities.SpellAbility;
 import mage.abilities.costs.mana.ManaCosts;
+import mage.abilities.keyword.DeathtouchAbility;
+import mage.abilities.keyword.DoubleStrikeAbility;
+import mage.abilities.keyword.FirstStrikeAbility;
+import mage.abilities.keyword.FlashAbility;
+import mage.abilities.keyword.FlyingAbility;
+import mage.abilities.keyword.HasteAbility;
+import mage.abilities.keyword.HexproofAbility;
+import mage.abilities.keyword.IndestructibleAbility;
+import mage.abilities.keyword.LifelinkAbility;
+import mage.abilities.keyword.MenaceAbility;
+import mage.abilities.keyword.ReachAbility;
+import mage.abilities.keyword.ShroudAbility;
+import mage.abilities.keyword.TrampleAbility;
+import mage.abilities.keyword.VigilanceAbility;
 import mage.abilities.mana.ManaAbility;
 import mage.abilities.mana.ManaOptions;
 import mage.cards.Card;
@@ -24,6 +38,7 @@ import mage.game.stack.StackObject;
 import mage.players.PlayableObjectStats;
 import mage.players.PlayableObjectsList;
 import mage.players.Player;
+import mage.util.CardUtil;
 import mage.view.CardView;
 import mage.view.CardsView;
 import mage.view.CombatGroupView;
@@ -35,6 +50,7 @@ import mage.view.PermanentView;
 import mage.view.PlayerView;
 import mage.view.SimpleCardView;
 import mage.view.StackAbilityView;
+import mage.watchers.common.CommanderPlaysCountWatcher;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -278,6 +294,49 @@ public final class BridgeJson {
         return o;
     }
 
+    /** Writes the permanent's current (continuous-effect-aware) keyword set. */
+    private static void addPermanentKeywords(JsonObject o, Permanent perm, Game game) {
+        try {
+            java.util.Set<String> kws = new java.util.LinkedHashSet<>();
+            if (perm != null && game != null) {
+                for (Ability ab : perm.getAbilities(game)) {
+                    if (ab instanceof FlyingAbility) kws.add("flying");
+                    else if (ab instanceof ReachAbility) kws.add("reach");
+                    else if (ab instanceof HasteAbility) kws.add("haste");
+                    else if (ab instanceof FirstStrikeAbility) kws.add("first_strike");
+                    else if (ab instanceof DoubleStrikeAbility) kws.add("double_strike");
+                    else if (ab instanceof TrampleAbility) kws.add("trample");
+                    else if (ab instanceof DeathtouchAbility) kws.add("deathtouch");
+                    else if (ab instanceof LifelinkAbility) kws.add("lifelink");
+                    else if (ab instanceof VigilanceAbility) kws.add("vigilance");
+                    else if (ab instanceof MenaceAbility) kws.add("menace");
+                    else if (ab instanceof HexproofAbility) kws.add("hexproof");
+                    else if (ab instanceof ShroudAbility) kws.add("shroud");
+                    else if (ab instanceof IndestructibleAbility) kws.add("indestructible");
+                    else if (ab instanceof FlashAbility) kws.add("flash");
+                }
+            }
+            JsonArray arr = new JsonArray();
+            for (String kw : kws) {
+                arr.add(kw);
+            }
+            o.add("keywords", arr);
+        } catch (Throwable ignore) {
+        }
+    }
+
+    /** Adds commander cast count and the resulting +{2}/cast tax (0 when not a commander). */
+    private static void addCommanderTax(JsonObject o, UUID cardId, Game game) {
+        try {
+            UUID mainId = CardUtil.getMainCardId(game, cardId);
+            CommanderPlaysCountWatcher watcher = game.getState().getWatcher(CommanderPlaysCountWatcher.class);
+            int count = watcher != null && mainId != null ? watcher.getPlaysCount(mainId) : 0;
+            o.addProperty("commanderCastCount", count);
+            o.addProperty("commanderTax", count * 2);
+        } catch (Throwable ignore) {
+        }
+    }
+
     public static JsonObject cardFromGame(Card card, Game game, String zone) {
         CardView cv = new CardView(card, game);
         JsonObject o = card(cv, zone);
@@ -375,7 +434,12 @@ public final class BridgeJson {
                     isCommander = ctrl != null && ctrl.getCommandersIds().contains(perm.getId());
                 } catch (Throwable ignore) {
                 }
-                permsByController.computeIfAbsent(cid, k -> new ArrayList<>()).add(permanent(pv, cid.toString(), isCommander));
+                JsonObject permJson = permanent(pv, cid.toString(), isCommander);
+                addPermanentKeywords(permJson, perm, game);
+                if (isCommander) {
+                    addCommanderTax(permJson, perm.getId(), game);
+                }
+                permsByController.computeIfAbsent(cid, k -> new ArrayList<>()).add(permJson);
                 viewsByController.computeIfAbsent(cid, k -> new ArrayList<>()).add(pv);
             }
         } catch (Throwable t) {
@@ -591,8 +655,10 @@ public final class BridgeJson {
         if (pv.getCommandObjectList() != null) {
             for (CommandObjectView co : pv.getCommandObjectList()) {
                 if (co instanceof CardView) {
-                    JsonObject cjo = card((CardView) co, "command");
+                    CardView cv = (CardView) co;
+                    JsonObject cjo = card(cv, "command");
                     cjo.addProperty("isCommander", true);
+                    addCommanderTax(cjo, cv.getId(), game);
                     command.add(cjo);
                 } else {
                     JsonObject cjo = new JsonObject();
