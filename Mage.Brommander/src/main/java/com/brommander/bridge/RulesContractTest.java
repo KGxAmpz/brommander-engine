@@ -42,6 +42,7 @@ public final class RulesContractTest {
         testManaAndAmountQueries();
         testChoiceAndModeQueries();
         testStackJsonHelpers();
+        testViewerHandNormalization();
         System.out.println("== RESULT: " + checks + " checks, " + failed + " failed ==");
         for (String f : failures) {
             System.out.println("  FAIL: " + f);
@@ -160,6 +161,36 @@ public final class RulesContractTest {
         JsonObject personal = QueryMapper.query(PlayerQueryEvent.informPersonal(pid, "Secret"), null, pid, "q5");
         check("PERSONAL_MESSAGE".equals(RulesInvariants.str(personal, "queryType")), "PERSONAL_MESSAGE queryType");
         check("none".equals(RulesInvariants.str(personal, "responseType")), "PERSONAL_MESSAGE responseType none");
+    }
+
+    private static void testViewerHandNormalization() {
+        System.out.println("[state hand consistency]");
+        UUID viewer = UUID.randomUUID();
+        UUID other = UUID.randomUUID();
+        JsonObject root = new JsonObject();
+        JsonArray players = new JsonArray();
+        JsonObject v = new JsonObject();
+        v.addProperty("id", viewer.toString());
+        v.addProperty("handCount", 8);
+        players.add(v);
+        JsonObject o = new JsonObject();
+        o.addProperty("id", other.toString());
+        o.addProperty("handCount", 5);
+        players.add(o);
+        root.add("players", players);
+        JsonArray hand = new JsonArray();
+        for (int i = 0; i < 7; i++) {
+            JsonObject c = new JsonObject();
+            c.addProperty("id", "c" + i);
+            hand.add(c);
+        }
+        root.add("myHand", hand);
+        BridgeJson.normalizeViewerHandCount(root, viewer);
+        check(v.get("handCount").getAsInt() == 7, "viewer handCount normalized to myHand size");
+        check(o.get("handCount").getAsInt() == 5, "other player's handCount left unchanged");
+        BridgeJson.normalizeViewerHandCount(null, viewer);
+        BridgeJson.normalizeViewerHandCount(root, null);
+        check(true, "null normalization arguments are ignored safely");
     }
 
     private static void testChoiceAndModeQueries() {

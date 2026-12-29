@@ -127,6 +127,7 @@ public final class PodSession {
     private volatile boolean started;
     private volatile boolean finished;
     private volatile long lastStateSentMs;
+    private volatile boolean rollingBack;
     private volatile int startingSeat = -1;
 
     // Always-on diagnostics + loop guard for pod games.
@@ -506,7 +507,12 @@ public final class PodSession {
                 pendingQuery.clear();
             }
             System.out.println("Pod game: unanimous rewind of " + turns + " turn(s)" + (turns == 0 ? " (undo current turn)" : ""));
-            g.rollbackTurns(turns);
+            rollingBack = true;
+            try {
+                g.rollbackTurns(turns);
+            } finally {
+                rollingBack = false;
+            }
         } catch (Throwable t) {
             LOGGER.warn("Pod rewind failed", t);
             toSeats(errorMessage("rewind_failed", "XMage could not rewind the turn."));
@@ -1227,6 +1233,9 @@ public final class PodSession {
         try {
             switch (event.getEventType()) {
                 case UPDATE: {
+                    if (rollingBack) {
+                        return;
+                    }
                     long now = System.currentTimeMillis();
                     if (now - lastStateSentMs < 110) {
                         return;

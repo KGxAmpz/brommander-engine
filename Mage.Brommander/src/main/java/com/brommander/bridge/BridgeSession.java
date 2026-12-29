@@ -66,6 +66,7 @@ public final class BridgeSession {
     private volatile String pendingQueryId;
     private volatile JsonObject pendingQueryMsg;
     private volatile long lastStateSentMs;
+    private volatile boolean rollingBack;
     private final AtomicInteger querySeq = new AtomicInteger();
     /** Shared 4 s countdown for step-ending auto-passes (see PassClock). */
     private final PassClock passClock;
@@ -695,6 +696,12 @@ public final class BridgeSession {
             switch (event.getEventType()) {
                 case UPDATE: {
                     // Coalesce updates: every query carries a fresh state too.
+                    // Do not broadcast intermediate snapshots while XMage is
+                    // restoring a rollback turn; the next query carries the
+                    // settled state.
+                    if (rollingBack) {
+                        return;
+                    }
                     long now = System.currentTimeMillis();
                     if (now - lastStateSentMs < 90) {
                         return;
@@ -867,7 +874,12 @@ public final class BridgeSession {
             System.out.println(turns == 0
                     ? "Solo game: undoing the current turn"
                     : "Solo game: rewinding to the start of the previous turn");
-            g.rollbackTurns(turns);
+            rollingBack = true;
+            try {
+                g.rollbackTurns(turns);
+            } finally {
+                rollingBack = false;
+            }
         } catch (Throwable t) {
             LOGGER.warn("Solo rewind failed", t);
             sendError("rewind_failed", "XMage could not rewind the turn.");

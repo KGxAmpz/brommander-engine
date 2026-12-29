@@ -559,7 +559,38 @@ public final class BridgeJson {
         }
 
         applyZoneZones(root);
+        normalizeViewerHandCount(root, humanId);
         return root;
+    }
+
+    /**
+     * Keep the viewer's own player handCount equal to the serialized myHand
+     * list. During rollback/zone transitions XMage's PlayerView snapshot and
+     * the CardsView hand can briefly disagree; the viewer's visible hand is
+     * authoritative for their own count, and other players' counts are left
+     * untouched.
+     */
+    static void normalizeViewerHandCount(JsonObject root, UUID viewerId) {
+        if (root == null || viewerId == null) {
+            return;
+        }
+        JsonArray hand = root.getAsJsonArray("myHand");
+        int count = hand != null ? hand.size() : 0;
+        JsonArray players = root.getAsJsonArray("players");
+        if (players == null) {
+            return;
+        }
+        String vid = viewerId.toString();
+        for (JsonElement el : players) {
+            if (el == null || !el.isJsonObject()) {
+                continue;
+            }
+            JsonObject pl = el.getAsJsonObject();
+            JsonElement pidEl = pl.get("id");
+            if (pidEl != null && pidEl.isJsonPrimitive() && vid.equals(pidEl.getAsString())) {
+                pl.addProperty("handCount", count);
+            }
+        }
     }
 
     private static JsonObject player(PlayerView pv,
