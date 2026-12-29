@@ -1,11 +1,12 @@
 # Brommander bridge (`Mage.Brommander`)
 
-This module is the Brommander bridge, merged into the public engine fork
-`KGxAmpz/brommander-engine` next to the XMage modules it embeds. Build it from
-the fork root with `mvn -pl Mage.Brommander -am -DskipTests install` (or from
-the main repo with `scripts\setup_env.ps1`). It embeds the fork's XMage rules
-engine (`org.mage:*:1.4.64`) in the same JVM as a local WebSocket server and
-does **not** use the XMage server, Jetty or JBoss.
+This module is the Brommander bridge, merged into the **Brommander Engine**
+fork (`KGxAmpz/brommander-engine`) next to the upstream XMage modules it
+embeds. Build it from the fork root with
+`mvn -pl Mage.Brommander -am -DskipTests install` (or from the main repo with
+`scripts\setup_env.ps1`). It embeds the fork's rules engine
+(`org.mage:*:1.4.64`, based on XMage) in the same JVM as a local WebSocket
+server and does **not** use the XMage server, Jetty or JBoss.
 
 Players run the prebuilt runtime shipped in the main repo at
 `bridge/dist/brommander-bridge-runtime.zip` (built locally with
@@ -34,7 +35,7 @@ archived under `archive/` and are no longer part of the bridge or client.
 
 ## Run the bridge
 
-Easiest on Windows: **do nothing** - open **XMage Live Duel** or **Host a Pod**
+Easiest on Windows: **do nothing** - open **Brommander Live Duel** or **Host a Pod**
 in Godot. The client first tries `ws://127.0.0.1:8765`, then automatically runs
 `scripts/start_bridge.ps1`, waits for the card database scan, connects, and
 terminates the auto-started bridge when you leave the screen.
@@ -63,7 +64,7 @@ default:
   directly with `java -cp classes;lib\*` - no JDK, Maven, `engine/` checkout or
   `~/.m2` repository is needed on player PCs.
 
-So a fresh PC can host a pod or play XMage Live Duel after `play.cmd`, needing
+So a fresh PC can host a pod or play Brommander Live Duel after `play.cmd`, needing
 internet only for the one-time Godot (~76 MB), Java (~50 MB) and card art
 downloads. Developers who edit the Java sources either run
 `scripts\build_bridge_runtime.ps1` to rebuild the ZIP (compile + bundle, then
@@ -90,7 +91,7 @@ C:\apache-maven-3.10.3\apache-maven-3.10.3\bin\mvn.cmd -q -f engine\Mage.Bromman
 ```
 
 Wait for `BRIDGE_READY ws://127.0.0.1:8765`. Then in Godot: **Play Duel →
-choose decks → XMage Live Duel**. The bridge defaults its deck data directory to
+choose decks → Brommander Live Duel**. The bridge defaults its deck data directory to
 `godot/data` when run from the main repo root (or `../godot/data` from a `bridge/` checkout).
 In Maven mode the bridge checks that `org.mage:mage:1.4.64` is installed in the
 local Maven repository and reports a clear error if `scripts/setup_env.ps1`
