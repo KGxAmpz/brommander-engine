@@ -24,8 +24,10 @@ import mage.util.validation.PartnerValidator;
 import mage.util.validation.PartnerVariantValidator;
 import mage.util.validation.PartnerWithValidator;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -77,6 +79,8 @@ public final class PodDeckImport {
 
     public static final int DECK_SIZE = 100;
     public static final int MAX_INPUT_CHARS = 80000;
+    /** Upper bound on the Moxfield API response body the host will read. */
+    public static final int MAX_MOXFIELD_BYTES = 4 * 1024 * 1024;
     private static final int MAX_LISTED_PROBLEMS = 8;
 
     private static final Pattern MOXFIELD_URL = Pattern.compile(
@@ -192,9 +196,14 @@ public final class PodDeckImport {
                     .header("Accept", "application/json")
                     .GET()
                     .build();
-            HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<InputStream> resp = client.send(req, HttpResponse.BodyHandlers.ofInputStream());
             status = resp.statusCode();
-            body = resp.body();
+            try (InputStream in = resp.body()) {
+                body = readBounded(in, MAX_MOXFIELD_BYTES);
+            }
+            if (body == null) {
+                return Result.fail("Moxfield returned an unexpectedly large deck payload, so it was not read.");
+            }
         } catch (Exception e) {
             return Result.fail("Could not reach Moxfield (" + e.getClass().getSimpleName()
                     + "). Check the host's internet connection, or paste the decklist text instead.");
@@ -220,6 +229,25 @@ public final class PodDeckImport {
             r.sourceUrl = "https://moxfield.com/decks/" + deckId;
         }
         return r;
+    }
+
+    /** Reads a UTF-8 response body, returning null when it exceeds maxBytes. */
+    private static String readBounded(InputStream in, int maxBytes) throws IOException {
+        if (in == null) {
+            return "";
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int total = 0;
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            total += n;
+            if (total > maxBytes) {
+                return null;
+            }
+            out.write(buf, 0, n);
+        }
+        return out.toString(StandardCharsets.UTF_8);
     }
 
     /** Parses a Moxfield API deck JSON ({"name":...,"commanders":{...},"mainboard":{...}}). */

@@ -7,6 +7,7 @@ import com.google.gson.JsonParser;
 import mage.cards.repository.CardScanner;
 import org.apache.log4j.Logger;
 import org.java_websocket.WebSocket;
+import org.java_websocket.drafts.Draft_6455;
 import org.java_websocket.handshake.ClientHandshake;
 import org.java_websocket.server.WebSocketServer;
 
@@ -16,7 +17,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -48,6 +51,20 @@ public final class PodServer extends WebSocketServer {
     public static final int MAX_SEATS = 4;
     /** People watching the pod without a seat (hands are never sent to them). */
     public static final int MAX_SPECTATORS = 4;
+    /**
+     * Hard cap on simultaneous WebSocket connections (seats + spectators + a
+     * small margin for reconnects). Unauthenticated sockets count too, so a
+     * port scanner or connection flood cannot grow memory or threads without
+     * bound.
+     */
+    public static final int MAX_OPEN_CONNECTIONS = MAX_SEATS + MAX_SPECTATORS + 8;
+    /** Largest accepted WebSocket text frame (2 MB); state frames and the
+     * 80k-char deck upload stay well under this, while a hostile frame is cut
+     * off by the WebSocket layer before it is buffered in full. */
+    public static final int MAX_TEXT_FRAME_BYTES = 2 * 1024 * 1024;
+    /** Bounded replay cache of accepted client auth nonces (one per join). */
+    private static final int MAX_SEEN_CLIENT_NONCES = 4096;
+    private static final long AUTH_CLOSE_DELAY_MS = 250L;
     private static final Logger LOGGER = Logger.getLogger(PodServer.class);
     private static final int PROTOCOL_VERSION = 1;
 
@@ -73,6 +90,8 @@ public final class PodServer extends WebSocketServer {
     /** Imported decks for this pod: deckId -> upload. Guarded by stateLock for changes. */
     private final Map<String, Upload> uploads = new ConcurrentHashMap<>();
     private final AtomicInteger uploadSeq = new AtomicInteger();
+    /** Accepted client auth nonces (LRU-bounded) so a captured auth frame cannot be replayed. */
+    private final Map<String, Boolean> seenClientNonces = new LinkedHashMap<>();
     private volatile File uploadDir;
     /**
      * Application-level heartbeat. The relay and NAT paths drop idle sockets
@@ -83,6 +102,12 @@ public final class PodServer extends WebSocketServer {
     private final long deadAfterMs = configLong("brommander.pod.deadMs", "BROMMANDER_POD_DEAD_MS", 16000L);
     private final ScheduledExecutorService heartbeatExec = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "brommander-pod-heartbeat");
+        t.setDaemon(true);
+        return t;
+    });
+    /** Shared timer for delayed closes after auth errors (never one thread per failure). */
+    private final ScheduledExecutorService authCloseExec = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "brommander-pod-auth-close");
         t.setDaemon(true);
         return t;
     });
@@ -134,6 +159,8 @@ public final class PodServer extends WebSocketServer {
         long sendSeq;
         long recvSeq;
         volatile long lastSeenMs = System.currentTimeMillis();
+        /** Set once an auth error was sent: ignore anything else until the close lands. */
+        volatile boolean rejected;
 
         Conn(WebSocket ws) {
             this.ws = ws;
@@ -174,7 +201,8 @@ public final class PodServer extends WebSocketServer {
     }
 
     public PodServer(int port, String bindAddress, String dataDir, int maxSeats) {
-        super(new InetSocketAddress(bindAddress, port));
+        super(new InetSocketAddress(bindAddress, port),
+                Collections.singletonList(new Draft_6455(Collections.emptyList(), MAX_TEXT_FRAME_BYTES)));
         this.dataDir = dataDir;
         this.bindAddress = bindAddress;
         this.maxSeats = Math.max(2, Math.min(MAX_SEATS, maxSeats));
@@ -188,6 +216,7 @@ public final class PodServer extends WebSocketServer {
         setReuseAddr(true);
         setConnectionLostTimeout(0);
         setTcpNoDelay(true);
+        setMaxPendingConnections(MAX_OPEN_CONNECTIONS);
     }
 
     public String getRoomId() {
@@ -227,6 +256,14 @@ public final class PodServer extends WebSocketServer {
     public void shutdown() {
         try {
             stop(1000);
+        } catch (Throwable ignore) {
+        }
+        try {
+            authCloseExec.shutdownNow();
+        } catch (Throwable ignore) {
+        }
+        try {
+            heartbeatExec.shutdownNow();
         } catch (Throwable ignore) {
         }
         deleteUploads();
@@ -358,6 +395,15 @@ public final class PodServer extends WebSocketServer {
 
     @Override
     public void onOpen(WebSocket conn, ClientHandshake handshake) {
+        if (conns.size() >= MAX_OPEN_CONNECTIONS) {
+            LOGGER.warn("Pod connection refused from " + conn.getRemoteSocketAddress()
+                    + ": " + MAX_OPEN_CONNECTIONS + " open connections");
+            try {
+                conn.close(1013, "pod busy");
+            } catch (Throwable ignore) {
+            }
+            return;
+        }
         Conn c = new Conn(conn);
         c.lastSeenMs = System.currentTimeMillis();
         conns.put(conn, c);
@@ -440,7 +486,7 @@ public final class PodServer extends WebSocketServer {
     @Override
     public void onMessage(WebSocket ws, String message) {
         Conn c = conns.get(ws);
-        if (c == null) {
+        if (c == null || c.rejected) {
             return;
         }
         c.lastSeenMs = System.currentTimeMillis();
@@ -475,7 +521,8 @@ public final class PodServer extends WebSocketServer {
         } catch (Throwable t) {
             LOGGER.warn("Pod message handling failed", t);
             try {
-                sendError(c, "server_error", t.getClass().getSimpleName() + ": " + t.getMessage());
+                // Do not echo exception classes/messages back to a remote peer.
+                sendError(c, "server_error", "The host could not process that message.");
             } catch (Throwable ignore) {
             }
         }
@@ -485,6 +532,10 @@ public final class PodServer extends WebSocketServer {
     private String decodeFrame(Conn c, String frame) {
         if (!frame.startsWith(PodCrypto.PREFIX)) {
             sendError(c, "plaintext_rejected", "Encrypted frames only after auth");
+            try {
+                c.ws.close(4003, "bad_frame");
+            } catch (Throwable ignore) {
+            }
             return null;
         }
         try {
@@ -532,6 +583,26 @@ public final class PodServer extends WebSocketServer {
         if (!MessageDigest.isEqual(expected, proof)) {
             authError(c, "auth_failed", "The invite is not valid for this pod");
             return;
+        }
+        // A valid auth frame proves knowledge of the room key, but it must not
+        // be replayable: an eavesdropper on a plaintext direct-LAN connection
+        // could otherwise replay the captured frame to resume the host/seat.
+        // Every real join/reconnect uses a fresh random client nonce.
+        String nonceKey = PodCrypto.b64u(cnonce);
+        synchronized (seenClientNonces) {
+            if (seenClientNonces.containsKey(nonceKey)) {
+                authError(c, "replayed_auth", "That join request was already used. Reconnect to start a fresh handshake.");
+                return;
+            }
+            seenClientNonces.put(nonceKey, Boolean.TRUE);
+            while (seenClientNonces.size() > MAX_SEEN_CLIENT_NONCES) {
+                Iterator<Map.Entry<String, Boolean>> it = seenClientNonces.entrySet().iterator();
+                if (!it.hasNext()) {
+                    break;
+                }
+                it.next();
+                it.remove();
+            }
         }
         boolean hostClaim = false;
         String givenHost = optString(m, "hostToken");
@@ -1406,6 +1477,10 @@ public final class PodServer extends WebSocketServer {
     }
 
     private void authError(Conn c, String code, String message) {
+        if (c.rejected) {
+            return;
+        }
+        c.rejected = true;
         JsonObject o = new JsonObject();
         o.addProperty("type", "auth_error");
         o.addProperty("code", code);
@@ -1415,18 +1490,18 @@ public final class PodServer extends WebSocketServer {
         } catch (Throwable ignore) {
         }
         // Give the error frame a moment to flush before closing, so the peer
-        // can show the real reason instead of a generic disconnect.
+        // can show the real reason instead of a generic disconnect. Runs on a
+        // shared timer (one daemon thread), never one thread per failed join.
         final Conn closed = c;
-        new Thread(() -> {
-            try {
-                Thread.sleep(250);
-            } catch (InterruptedException ignore) {
-            }
-            try {
-                closed.ws.close(4001, code);
-            } catch (Throwable ignore2) {
-            }
-        }, "pod-auth-close").start();
+        try {
+            authCloseExec.schedule(() -> {
+                try {
+                    closed.ws.close(4001, code);
+                } catch (Throwable ignore2) {
+                }
+            }, AUTH_CLOSE_DELAY_MS, TimeUnit.MILLISECONDS);
+        } catch (Throwable ignore) {
+        }
     }
 
     private void broadcastLog(String level, String text) {
