@@ -741,6 +741,9 @@ public final class PodSession {
         st.add("myHand", new JsonArray());
         st.addProperty("humanPlayerId", "");
         st.addProperty("spectatorView", true);
+        // Spectators never see any face-down identity, even from the seat whose
+        // view was used to build the public snapshot.
+        BridgeJson.redactAllFaceDown(st);
         return st;
     }
 

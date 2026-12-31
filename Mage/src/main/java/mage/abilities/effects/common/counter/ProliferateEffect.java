@@ -60,6 +60,7 @@ public class ProliferateEffect extends OneShotEffect {
             Target target = new TargetPermanentOrPlayer(0, Integer.MAX_VALUE, filter, true);
             Map<String, Serializable> options = new HashMap<>();
             options.put("UI.right.btn.text", "Done");
+            options.put("ui.selectionMode", "proliferate");
             controller.choose(Outcome.Benefit, target, source, game, options);
             for (UUID chosen : target.getTargets()) {
                 Permanent permanent = game.getPermanent(chosen);

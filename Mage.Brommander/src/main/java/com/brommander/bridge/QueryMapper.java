@@ -48,6 +48,12 @@ public final class QueryMapper {
         JsonObject optJson = BridgeJson.optionsToJson(options);
         o.add("options", optJson);
         addButtonHints(o, options);
+        if (options != null && options.get("ui.selectionMode") != null) {
+            o.addProperty("selectionMode", String.valueOf(options.get("ui.selectionMode")));
+        }
+        if (msg.contains("(selected ")) {
+            o.addProperty("multiSelect", true);
+        }
 
         switch (ev.getQueryType()) {
             case ASK:
@@ -117,14 +123,16 @@ public final class QueryMapper {
                             commander = ctrl != null && ctrl.getCommandersIds().contains(perm.getId());
                         } catch (Throwable ignore) {
                         }
-                        perms.add(BridgeJson.permanent(pv, perm.getControllerId() != null ? perm.getControllerId().toString() : "", commander));
+                        JsonObject permJson = BridgeJson.permanent(pv, perm.getControllerId() != null ? perm.getControllerId().toString() : "", commander);
+                        BridgeJson.applyFaceDownPrivacy(permJson, pv.isFaceDown(), humanId != null ? humanId.toString() : "", perm.getControllerId(), perm.getOwnerId(), false);
+                        perms.add(permJson);
                     }
                     o.add("perms", perms);
                 }
                 JsonArray info = new JsonArray();
                 for (String id : targetIds) {
                     try {
-                        info.add(BridgeJson.describeTarget(game, UUID.fromString(id)));
+                        info.add(BridgeJson.describeTarget(game, UUID.fromString(id), humanId));
                     } catch (Throwable ignore) {
                     }
                 }

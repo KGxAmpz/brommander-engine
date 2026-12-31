@@ -43,6 +43,8 @@ public final class RulesContractTest {
         testChoiceAndModeQueries();
         testStackJsonHelpers();
         testViewerHandNormalization();
+        testFaceDownPrivacy();
+        testProliferateSelectionMode();
         System.out.println("== RESULT: " + checks + " checks, " + failed + " failed ==");
         for (String f : failures) {
             System.out.println("  FAIL: " + f);
@@ -288,6 +290,159 @@ public final class RulesContractTest {
             }
         }
         check(flagged, "invariant flags a stack whose last object is not isTop");
+    }
+
+    private static void testFaceDownPrivacy() {
+        System.out.println("[face-down privacy]");
+        JsonObject raw = new JsonObject();
+        raw.addProperty("id", "fd-1");
+        raw.addProperty("name", "Secret Creature");
+        raw.addProperty("displayName", "Secret Creature");
+        raw.addProperty("manaCost", "{2}{U}");
+        raw.addProperty("manaValue", 3);
+        raw.addProperty("typeLine", "Creature - Merfolk Wizard");
+        raw.addProperty("colorText", "Blue");
+        raw.addProperty("power", "2");
+        raw.addProperty("toughness", "2");
+        raw.addProperty("isCreature", true);
+        raw.addProperty("isLand", false);
+        raw.addProperty("isArtifact", false);
+        raw.addProperty("isEnchantment", false);
+        raw.addProperty("isInstant", false);
+        raw.addProperty("isSorcery", false);
+        raw.addProperty("isPlaneswalker", false);
+        raw.addProperty("isBattle", false);
+        raw.addProperty("isToken", false);
+        raw.addProperty("isTransformed", false);
+        raw.addProperty("isFaceDown", true);
+        raw.addProperty("setCode", "TST");
+        raw.addProperty("cardNumber", "42");
+        raw.addProperty("rulesText", "Flying");
+        JsonArray rules = new JsonArray();
+        rules.add("Flying");
+        raw.add("rules", rules);
+        raw.addProperty("classLevel", 2);
+        raw.addProperty("sagaChapters", 3);
+        JsonArray targets = new JsonArray();
+        targets.add("t1");
+        raw.add("targets", targets);
+
+        UUID controller = UUID.randomUUID();
+        UUID viewer = UUID.randomUUID();
+        JsonObject own = raw.deepCopy();
+        BridgeJson.applyFaceDownPrivacy(own, true, controller.toString(), controller, viewer, false);
+        check("Secret Creature".equals(RulesInvariants.str(own, "name")), "controller keeps face-down real name");
+        check(own.has("faceDownHidden") && !own.get("faceDownHidden").getAsBoolean(),
+                "controller faceDownHidden=false");
+        check("Flying".equals(RulesInvariants.str(own, "rulesText")), "controller keeps rules text");
+
+        JsonObject hidden = raw.deepCopy();
+        BridgeJson.applyFaceDownPrivacy(hidden, true, viewer.toString(), controller, viewer, false);
+        check(BridgeJson.FACE_DOWN_CREATURE_NAME.equals(RulesInvariants.str(hidden, "name")),
+                "non-controller sees generic face-down creature name");
+        check(BridgeJson.FACE_DOWN_CREATURE_NAME.equals(RulesInvariants.str(hidden, "displayName")),
+                "non-controller displayName is generic");
+        check(hidden.has("faceDownHidden") && hidden.get("faceDownHidden").getAsBoolean(),
+                "non-controller faceDownHidden=true");
+        check("".equals(RulesInvariants.str(hidden, "manaCost")) && hidden.get("manaValue").getAsInt() == 0,
+                "non-controller mana cost hidden");
+        check("Creature".equals(RulesInvariants.str(hidden, "typeLine")),
+                "non-controller type line is only Creature");
+        check("Colorless".equals(RulesInvariants.str(hidden, "colorText")), "non-controller color is Colorless");
+        check("2".equals(RulesInvariants.str(hidden, "power")) && "2".equals(RulesInvariants.str(hidden, "toughness")),
+                "non-controller keeps public 2/2 face-down P/T");
+        check("".equals(RulesInvariants.str(hidden, "setCode"))
+                        && "".equals(RulesInvariants.str(hidden, "cardNumber")),
+                "non-controller set/number hidden");
+        check(!hidden.has("rules") && !hidden.has("rulesText"), "non-controller rules removed");
+        check(!hidden.has("classLevel") && !hidden.has("sagaChapters"), "non-controller level metadata removed");
+        check(!hidden.has("targets"), "non-controller targets removed");
+        String hiddenJson = hidden.toString();
+        check(!hiddenJson.contains("Secret") && !hiddenJson.contains("Merfolk") && !hiddenJson.contains("Flying"),
+                "redacted face-down JSON contains no identity strings");
+
+        JsonObject spectator = raw.deepCopy();
+        BridgeJson.applyFaceDownPrivacy(spectator, true, "", controller, viewer, false);
+        check(boolTrue(spectator, "faceDownHidden"), "spectator (no viewer) is redacted");
+        JsonObject forced = raw.deepCopy();
+        BridgeJson.applyFaceDownPrivacy(forced, true, controller.toString(), controller, viewer, true);
+        check(boolTrue(forced, "faceDownHidden"), "forceHidden redacts even for the controller");
+
+        JsonObject nonCreature = raw.deepCopy();
+        nonCreature.addProperty("isCreature", false);
+        BridgeJson.redactFaceDown(nonCreature);
+        check(BridgeJson.FACE_DOWN_CARD_NAME.equals(RulesInvariants.str(nonCreature, "name")),
+                "non-creature face-down card gets card name");
+        check("".equals(RulesInvariants.str(nonCreature, "power"))
+                        && "".equals(RulesInvariants.str(nonCreature, "toughness")),
+                "non-creature face-down P/T cleared");
+
+        // Nested spectator snapshot: every face-down object and sourceName is redacted.
+        JsonObject state = new JsonObject();
+        JsonArray players = new JsonArray();
+        JsonObject p = new JsonObject();
+        JsonArray bf = new JsonArray();
+        JsonObject nested = raw.deepCopy();
+        nested.addProperty("faceDownHidden", false);
+        bf.add(nested);
+        p.add("battlefield", bf);
+        players.add(p);
+        state.add("players", players);
+        JsonArray stack = new JsonArray();
+        JsonObject top = new JsonObject();
+        top.addProperty("isFaceDown", true);
+        top.addProperty("name", "Secret Spell");
+        JsonObject src = new JsonObject();
+        src.addProperty("isFaceDown", true);
+        src.addProperty("name", "Secret Source");
+        top.add("sourceCard", src);
+        top.addProperty("sourceName", "Secret Source");
+        stack.add(top);
+        state.add("stack", stack);
+        BridgeJson.redactAllFaceDown(state);
+        String nestedJson = state.toString();
+        check(!nestedJson.contains("Secret") && !nestedJson.contains("Merfolk"),
+                "recursive spectator redaction removes all face-down identity");
+        check(boolTrue(nested, "faceDownHidden") && boolTrue(src, "faceDownHidden"),
+                "recursive spectator redaction marks nested face-down objects");
+        check(!top.has("sourceName") || !RulesInvariants.str(top, "sourceName").contains("Secret"),
+                "recursive spectator redaction cleans stack sourceName");
+        BridgeJson.redactAllFaceDown(null);
+        BridgeJson.redactFaceDown(null);
+        check(true, "null redaction inputs are ignored safely");
+    }
+
+    private static void testProliferateSelectionMode() {
+        System.out.println("[proliferate selection mode]");
+        UUID pid = UUID.randomUUID();
+        UUID target = UUID.randomUUID();
+        Set<UUID> targets = new LinkedHashSet<>();
+        targets.add(target);
+        Map<String, Serializable> opts = new LinkedHashMap<>();
+        opts.put("UI.right.btn.text", "Done");
+        opts.put("ui.selectionMode", "proliferate");
+        PlayerQueryEvent ev = PlayerQueryEvent.targetEvent(
+                pid, "Choose any number of permanents and/or players (selected 1)", targets, false, opts);
+        JsonObject q = QueryMapper.query(ev, null, pid, "q-prolif");
+        check("PICK_TARGET".equals(RulesInvariants.str(q, "queryType")), "proliferate PICK_TARGET queryType");
+        check("Done".equals(RulesInvariants.str(q, "rightButton")), "proliferate Done hint preserved");
+        check("proliferate".equals(RulesInvariants.str(q, "selectionMode")),
+                "proliferate selectionMode metadata exposed");
+        check(q.has("multiSelect") && q.get("multiSelect").getAsBoolean(),
+                "multiSelect flagged when message reports selected targets");
+        check(q.has("options") && q.get("options").isJsonObject()
+                        && "proliferate".equals(RulesInvariants.str(q.getAsJsonObject("options"), "ui.selectionMode")),
+                "selectionMode option preserved in options JSON");
+
+        PlayerQueryEvent plainEv = PlayerQueryEvent.targetEvent(
+                pid, "Choose target creature", targets, true, new LinkedHashMap<>());
+        JsonObject plain = QueryMapper.query(plainEv, null, pid, "q-plain");
+        check(!plain.has("selectionMode"), "plain target query has no selectionMode");
+        check(!plain.has("multiSelect"), "plain target query has no multiSelect flag");
+    }
+
+    private static boolean boolTrue(JsonObject o, String key) {
+        return o != null && o.has(key) && o.get(key).isJsonPrimitive() && o.get(key).getAsBoolean();
     }
 
     private static void check(boolean ok, String label) {

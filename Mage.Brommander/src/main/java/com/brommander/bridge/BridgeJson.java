@@ -12,6 +12,7 @@ import mage.Mana;
 import mage.abilities.Ability;
 import mage.abilities.ActivatedAbility;
 import mage.abilities.SpellAbility;
+import mage.abilities.common.SagaAbility;
 import mage.abilities.costs.mana.ManaCosts;
 import mage.abilities.keyword.DeathtouchAbility;
 import mage.abilities.keyword.DoubleStrikeAbility;
@@ -59,6 +60,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -260,6 +262,185 @@ public final class BridgeJson {
         return o;
     }
 
+    /** Applies viewer privacy for a face-down card. The controller keeps their face;
+     *  everyone else (including spectators and at game over) receives only public
+     *  face-down information. When there is no controller (cards in hidden zones
+     *  such as face-down exile), only the owner may see it. */
+    public static void applyFaceDownPrivacy(JsonObject cardJson, boolean isFaceDown, String viewerId,
+                                            UUID controllerId, UUID ownerId, boolean forceHidden) {
+        if (cardJson == null || !isFaceDown) {
+            return;
+        }
+        String viewer = viewerId == null ? "" : viewerId;
+        String allowed = controllerId != null ? controllerId.toString()
+                : (ownerId != null ? ownerId.toString() : "");
+        boolean visible = !forceHidden && !viewer.isEmpty() && viewer.equals(allowed);
+        if (visible) {
+            cardJson.addProperty("faceDownHidden", false);
+        } else {
+            redactFaceDown(cardJson);
+        }
+    }
+
+    /** Whether a face-down card's real face is visible to the viewer. Battlefield /
+     *  stack face-down objects are controller-only; other zones fall back to owner. */
+    public static boolean faceDownVisibleTo(Card card, Game game, UUID viewerId) {
+        if (card == null || viewerId == null) {
+            return false;
+        }
+        String viewer = viewerId.toString();
+        if (game != null) {
+            Permanent p = game.getPermanent(card.getId());
+            if (p != null) {
+                return p.getControllerId() != null && viewer.equals(p.getControllerId().toString());
+            }
+        }
+        return card.getOwnerId() != null && viewer.equals(card.getOwnerId().toString());
+    }
+
+    /** Convenience overload that resolves controller/owner from the game by card id. */
+    public static void applyFaceDownPrivacyForCard(JsonObject cardJson, boolean isFaceDown, String viewerId,
+                                                   UUID cardId, Game game, boolean forceHidden) {
+        if (cardJson == null || !isFaceDown) {
+            return;
+        }
+        UUID controller = null;
+        UUID owner = null;
+        if (game != null && cardId != null) {
+            Permanent p = game.getPermanent(cardId);
+            if (p != null) {
+                controller = p.getControllerId();
+                owner = p.getOwnerId();
+            } else {
+                Card c = game.getCard(cardId);
+                if (c != null) {
+                    owner = c.getOwnerId();
+                }
+            }
+        }
+        applyFaceDownPrivacy(cardJson, true, viewerId, controller, owner, forceHidden);
+    }
+
+    static final String FACE_DOWN_CREATURE_NAME = "Face-down creature";
+    static final String FACE_DOWN_CARD_NAME = "Face-down card";
+
+    /** Replaces every identifying field of a face-down card with public information. */
+    public static void redactFaceDown(JsonObject o) {
+        if (o == null) {
+            return;
+        }
+        boolean creature = false;
+        try {
+            creature = o.has("isCreature") && o.get("isCreature").isJsonPrimitive()
+                    && o.get("isCreature").getAsBoolean();
+        } catch (Throwable ignore) {
+        }
+        String generic = creature ? FACE_DOWN_CREATURE_NAME : FACE_DOWN_CARD_NAME;
+        o.addProperty("name", generic);
+        o.addProperty("displayName", generic);
+        o.addProperty("faceDownHidden", true);
+        o.addProperty("isFaceDown", true);
+        o.addProperty("manaCost", "");
+        o.addProperty("manaValue", 0);
+        o.addProperty("typeLine", creature ? "Creature" : "Card");
+        o.addProperty("colorText", "Colorless");
+        o.addProperty("loyalty", "");
+        o.addProperty("defense", "");
+        o.addProperty("setCode", "");
+        o.addProperty("cardNumber", "");
+        o.addProperty("isLand", false);
+        o.addProperty("isArtifact", false);
+        o.addProperty("isEnchantment", false);
+        o.addProperty("isInstant", false);
+        o.addProperty("isSorcery", false);
+        o.addProperty("isPlaneswalker", false);
+        o.addProperty("isBattle", false);
+        o.addProperty("isToken", false);
+        o.addProperty("isTransformed", false);
+        o.addProperty("isAbility", false);
+        o.addProperty("isCopy", false);
+        if (!creature) {
+            o.addProperty("power", "");
+            o.addProperty("toughness", "");
+        } else {
+            // Face-down creatures are public 2/2 (or their current public P/T).
+            if (!o.has("power") || s(o.get("power").isJsonPrimitive() ? o.get("power").getAsString() : "").isEmpty()) {
+                o.addProperty("power", "2");
+            }
+            if (!o.has("toughness") || s(o.get("toughness").isJsonPrimitive() ? o.get("toughness").getAsString() : "").isEmpty()) {
+                o.addProperty("toughness", "2");
+            }
+        }
+        o.remove("rules");
+        o.remove("rulesText");
+        o.remove("abilityRule");
+        o.remove("displayFullName");
+        o.remove("alternateName");
+        o.remove("classLevel");
+        o.remove("sagaChapters");
+        o.remove("sourceName");
+        o.remove("targets");
+    }
+
+    /** Redacts every nested face-down card; used for spectator/public snapshots. */
+    public static void redactAllFaceDown(JsonElement element) {
+        if (element == null || element.isJsonNull()) {
+            return;
+        }
+        if (element.isJsonArray()) {
+            for (JsonElement item : element.getAsJsonArray()) {
+                redactAllFaceDown(item);
+            }
+            return;
+        }
+        if (!element.isJsonObject()) {
+            return;
+        }
+        JsonObject obj = element.getAsJsonObject();
+        boolean isFaceDown = obj.has("isFaceDown") && obj.get("isFaceDown").isJsonPrimitive()
+                && obj.get("isFaceDown").getAsBoolean();
+        if (isFaceDown) {
+            redactFaceDown(obj);
+        }
+        List<String> keys = new ArrayList<>();
+        for (Map.Entry<String, JsonElement> e : obj.entrySet()) {
+            keys.add(e.getKey());
+        }
+        for (String key : keys) {
+            JsonElement child = obj.get(key);
+            if (child != null && (child.isJsonObject() || child.isJsonArray())) {
+                redactAllFaceDown(child);
+            }
+        }
+        if (obj.has("sourceCard") && obj.get("sourceCard").isJsonObject()) {
+            JsonObject sc = obj.getAsJsonObject("sourceCard");
+            if (sc.has("isFaceDown") && sc.get("isFaceDown").isJsonPrimitive()
+                    && sc.get("isFaceDown").getAsBoolean()) {
+                obj.addProperty("sourceName", sc.has("name") ? s(sc.get("name").getAsString()) : FACE_DOWN_CARD_NAME);
+            }
+        }
+    }
+
+    private static void addPermanentMetadata(JsonObject o, Permanent perm, PermanentView pv, Game game) {
+        if (o == null || perm == null) {
+            return;
+        }
+        try {
+            String type = pv != null ? s(pv.getTypeText()) : "";
+            String lower = type.toLowerCase(Locale.ROOT);
+            if (lower.contains("class")) {
+                o.addProperty("classLevel", perm.getClassLevel());
+            }
+            if (lower.contains("saga")) {
+                int chapters = SagaAbility.getMaxChapter(perm, game);
+                if (chapters > 0) {
+                    o.addProperty("sagaChapters", chapters);
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+    }
+
     public static JsonObject permanent(PermanentView p, String controllerId, boolean isCommander) {
         JsonObject o = card(p);
         if (p == null) {
@@ -364,6 +545,7 @@ public final class BridgeJson {
 
     public static JsonObject state(Game game, UUID humanId, boolean includePlayable, boolean includeManaSources) {
         JsonObject root = new JsonObject();
+        String viewerId = humanId != null ? humanId.toString() : "";
         root.addProperty("gameId", game.getId().toString());
         root.addProperty("humanPlayerId", humanId != null ? humanId.toString() : "");
         root.addProperty("gameOver", game.hasEnded() || game.getState().isGameOver());
@@ -435,6 +617,8 @@ public final class BridgeJson {
                 } catch (Throwable ignore) {
                 }
                 JsonObject permJson = permanent(pv, cid.toString(), isCommander);
+                addPermanentMetadata(permJson, perm, pv, game);
+                applyFaceDownPrivacyForCard(permJson, pv.isFaceDown(), viewerId, pv.getId(), game, false);
                 addPermanentKeywords(permJson, perm, game);
                 if (isCommander) {
                     addCommanderTax(permJson, perm.getId(), game);
@@ -448,7 +632,7 @@ public final class BridgeJson {
 
         JsonArray players = new JsonArray();
         for (PlayerView pv : view.getPlayers()) {
-            players.add(player(pv, permsByController, viewsByController, game));
+            players.add(player(pv, permsByController, viewsByController, game, viewerId));
         }
         root.add("players", players);
 
@@ -481,10 +665,11 @@ public final class BridgeJson {
                 JsonObject so = card(e.getValue(), "stack");
                 so.addProperty("stackId", e.getKey().toString());
                 StackObject raw = stackById.get(e.getKey());
+                UUID rawController = raw != null ? raw.getControllerId() : null;
                 if (raw != null) {
-                    UUID cid = raw.getControllerId();
-                    so.addProperty("controllerId", cid != null ? cid.toString() : "");
+                    so.addProperty("controllerId", rawController != null ? rawController.toString() : "");
                 }
+                applyFaceDownPrivacy(so, e.getValue().isFaceDown(), viewerId, rawController, null, false);
                 if (e.getValue() instanceof StackAbilityView) {
                     StackAbilityView sav = (StackAbilityView) e.getValue();
                     so.addProperty("isStackAbility", true);
@@ -498,8 +683,12 @@ public final class BridgeJson {
                         CardView src = sav.getSourceCard();
                         if (src != null) {
                             JsonObject srcJson = card(src, src.getZone() != null ? src.getZone().name() : "battlefield");
+                            applyFaceDownPrivacy(srcJson, src.isFaceDown(), viewerId, rawController, null, false);
                             so.add("sourceCard", srcJson);
-                            so.addProperty("sourceName", clean(src.getName()));
+                            boolean srcHidden = srcJson.has("faceDownHidden")
+                                    && srcJson.get("faceDownHidden").isJsonPrimitive()
+                                    && srcJson.get("faceDownHidden").getAsBoolean();
+                            so.addProperty("sourceName", srcHidden ? FACE_DOWN_CARD_NAME : clean(src.getName()));
                         }
                     } catch (Throwable ignore) {
                     }
@@ -523,6 +712,7 @@ public final class BridgeJson {
                     for (CardView ap : cg.getAttackers().values()) {
                         JsonObject ao = card(ap, "battlefield");
                         ao.addProperty("isAttacker", true);
+                        applyFaceDownPrivacyForCard(ao, ap.isFaceDown(), viewerId, ap.getId(), game, false);
                         atk.add(ao);
                     }
                 }
@@ -531,6 +721,7 @@ public final class BridgeJson {
                     for (CardView bp : cg.getBlockers().values()) {
                         JsonObject bo = card(bp, "battlefield");
                         bo.addProperty("isBlocker", true);
+                        applyFaceDownPrivacyForCard(bo, bp.isFaceDown(), viewerId, bp.getId(), game, false);
                         blk.add(bo);
                     }
                 }
@@ -596,7 +787,8 @@ public final class BridgeJson {
     private static JsonObject player(PlayerView pv,
                                      Map<UUID, List<JsonObject>> permsByController,
                                      Map<UUID, List<PermanentView>> viewsByController,
-                                     Game game) {
+                                     Game game,
+                                     String viewerId) {
         JsonObject o = new JsonObject();
         UUID pid = pv.getPlayerId();
         o.addProperty("id", pid != null ? pid.toString() : "");
@@ -666,6 +858,7 @@ public final class BridgeJson {
         if (pv.getGraveyard() != null) {
             for (CardView cv : pv.getGraveyard().values()) {
                 JsonObject cjo = card(cv, "graveyard");
+                applyFaceDownPrivacyForCard(cjo, cv.isFaceDown(), viewerId, cv.getId(), game, false);
                 addMoveReason(cjo, game, cv.getId(), Zone.GRAVEYARD);
                 graveyard.add(cjo);
             }
@@ -675,6 +868,7 @@ public final class BridgeJson {
         if (pv.getExile() != null) {
             for (CardView cv : pv.getExile().values()) {
                 JsonObject cjo = card(cv, "exile");
+                applyFaceDownPrivacyForCard(cjo, cv.isFaceDown(), viewerId, cv.getId(), game, false);
                 addMoveReason(cjo, game, cv.getId(), Zone.EXILED);
                 exile.add(cjo);
             }
@@ -690,6 +884,7 @@ public final class BridgeJson {
                     JsonObject cjo = card(cv, "command");
                     cjo.addProperty("isCommander", true);
                     addCommanderTax(cjo, cv.getId(), game);
+                    applyFaceDownPrivacyForCard(cjo, cv.isFaceDown(), viewerId, cv.getId(), game, false);
                     command.add(cjo);
                 } else {
                     JsonObject cjo = new JsonObject();
@@ -1190,6 +1385,11 @@ public final class BridgeJson {
 
     /** Small description of any UUID that may show up as a target. */
     public static JsonObject describeTarget(Game game, UUID id) {
+        return describeTarget(game, id, null);
+    }
+
+    public static JsonObject describeTarget(Game game, UUID id, UUID viewerId) {
+        String viewer = viewerId != null ? viewerId.toString() : "";
         JsonObject o = new JsonObject();
         if (id == null) {
             return o;
@@ -1212,10 +1412,11 @@ public final class BridgeJson {
                 try {
                     Card pc = game.getCard(perm.getId());
                     if (pc != null) {
-                        addCardFace(o, pc, game);
+                        addCardFace(o, pc, game, viewerId);
                     }
                 } catch (Throwable ignore) {
                 }
+                applyFaceDownPrivacyForCard(o, perm.isFaceDown(game), viewer, perm.getId(), game, false);
                 return o;
             }
             Zone zone = game.getState().getZone(id);
@@ -1229,10 +1430,11 @@ public final class BridgeJson {
                 // client's card chooser can show real cards for hidden-zone
                 // targets (scry, surveil, search, discard, exile...). Target ids
                 // are only ever sent to the player making the choice.
-                addCardFace(o, card, game);
+                addCardFace(o, card, game, viewerId);
                 if (!o.has("name")) {
                     o.addProperty("name", clean(card.getName()));
                 }
+                applyFaceDownPrivacyForCard(o, card.isFaceDown(game), viewer, card.getId(), game, false);
                 return o;
             }
             MageObject obj = game.getObject(id);
@@ -1250,9 +1452,18 @@ public final class BridgeJson {
     }
 
     /** Adds full card-face fields (cost, type, rules, art lookup ids) to a target description. */
-    private static void addCardFace(JsonObject o, Card card, Game game) {
+    private static void addCardFace(JsonObject o, Card card, Game game, UUID viewerId) {
         try {
-            JsonObject face = card(new CardView(card, game));
+            boolean show = false;
+            if (viewerId != null && card != null) {
+                try {
+                    boolean faceDown = card.isFaceDown(game);
+                    show = faceDown ? faceDownVisibleTo(card, game, viewerId)
+                            : CardUtil.canShowAsControlled(card, viewerId);
+                } catch (Throwable ignore) {
+                }
+            }
+            JsonObject face = card(new CardView(card, game, show));
             for (Map.Entry<String, JsonElement> e : face.entrySet()) {
                 if (!o.has(e.getKey())) {
                     o.add(e.getKey(), e.getValue());
@@ -1271,16 +1482,24 @@ public final class BridgeJson {
         if (list == null) {
             return arr;
         }
+        String viewerId = createdForPlayerId != null ? createdForPlayerId.toString() : "";
         for (Card card : list) {
             if (card == null) {
                 continue;
             }
             try {
-                arr.add(card(new CardView(card, game)));
+                boolean faceDown = card.isFaceDown(game);
+                boolean show = createdForPlayerId != null
+                        && (faceDown ? faceDownVisibleTo(card, game, createdForPlayerId)
+                                : CardUtil.canShowAsControlled(card, createdForPlayerId));
+                JsonObject cjo = card(new CardView(card, game, show));
+                applyFaceDownPrivacyForCard(cjo, card.isFaceDown(game), viewerId, card.getId(), game, false);
+                arr.add(cjo);
             } catch (Throwable t) {
                 JsonObject o = new JsonObject();
                 o.addProperty("id", card.getId().toString());
                 o.addProperty("name", clean(card.getName()));
+                applyFaceDownPrivacyForCard(o, card.isFaceDown(game), viewerId, card.getId(), game, false);
                 arr.add(o);
             }
         }

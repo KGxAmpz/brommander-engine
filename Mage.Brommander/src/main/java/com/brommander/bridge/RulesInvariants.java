@@ -486,6 +486,60 @@ public final class RulesInvariants {
             }
         }
 
+        // --- face-down privacy ----------------------------------------------
+        boolean spectatorView = (state.has("spectatorView") && state.get("spectatorView").isJsonPrimitive()
+                && state.get("spectatorView").getAsBoolean());
+        for (Map.Entry<String, JsonObject> e : playersById.entrySet()) {
+            String pid = e.getKey();
+            JsonObject pl = e.getValue();
+            for (String zk : PUBLIC_ZONES) {
+                JsonArray zone = array(pl, zk);
+                if (zone == null) {
+                    continue;
+                }
+                for (JsonElement ce : zone) {
+                    if (ce.isJsonObject()) {
+                        checkFaceDown(ce.getAsJsonObject(), viewerId, spectatorView, out,
+                                pid + "/" + zk);
+                    }
+                }
+            }
+        }
+        JsonArray stackForFd = array(state, "stack");
+        if (stackForFd != null) {
+            for (JsonElement se : stackForFd) {
+                if (!se.isJsonObject()) {
+                    continue;
+                }
+                JsonObject so = se.getAsJsonObject();
+                checkFaceDown(so, viewerId, spectatorView, out, "stack");
+                JsonObject sc = obj(so, "sourceCard");
+                if (sc != null) {
+                    checkFaceDown(sc, viewerId, spectatorView, out, "stack.sourceCard");
+                }
+            }
+        }
+        JsonArray combatForFd = array(state, "combat");
+        if (combatForFd != null) {
+            for (JsonElement cge : combatForFd) {
+                if (!cge.isJsonObject()) {
+                    continue;
+                }
+                JsonObject cg = cge.getAsJsonObject();
+                for (String key : new String[]{"attackers", "blockers"}) {
+                    JsonArray arr = array(cg, key);
+                    if (arr == null) {
+                        continue;
+                    }
+                    for (JsonElement ce : arr) {
+                        if (ce.isJsonObject()) {
+                            checkFaceDown(ce.getAsJsonObject(), viewerId, spectatorView, out, "combat." + key);
+                        }
+                    }
+                }
+            }
+        }
+
         // --- manaSources contract ------------------------------------------
         if (state.has("manaSources")) {
             if (array(state, "manaSources") == null) {
@@ -513,6 +567,58 @@ public final class RulesInvariants {
             }
         }
         return out;
+    }
+
+    private static void checkFaceDown(JsonObject c, String viewerId, boolean spectator, List<String> out,
+                                      String where) {
+        if (c == null || !(c.has("isFaceDown") && c.get("isFaceDown").isJsonPrimitive()
+                && c.get("isFaceDown").getAsBoolean())) {
+            return;
+        }
+        String cid = str(c, "id");
+        String ctrl = str(c, "controllerId");
+        boolean hidden = c.has("faceDownHidden") && c.get("faceDownHidden").isJsonPrimitive()
+                && c.get("faceDownHidden").getAsBoolean();
+        String viewer = viewerId == null ? "" : viewerId;
+        boolean known = !spectator && !viewer.isEmpty() && (ctrl.isEmpty() || ctrl.equals(viewer));
+        if (known) {
+            return;
+        }
+        if (!hidden) {
+            out.add("face-down card '" + cid + "' (" + where + ") is not redacted for viewer '" + viewer + "'");
+        }
+        String name = str(c, "name");
+        if (!"Face-down creature".equals(name) && !"Face-down card".equals(name)) {
+            out.add("face-down card '" + cid + "' (" + where + ") leaks name '" + name + "'");
+        }
+        String typeLine = str(c, "typeLine");
+        if (!"Creature".equals(typeLine) && !"Card".equals(typeLine)) {
+            out.add("face-down card '" + cid + "' (" + where + ") leaks typeLine '" + typeLine + "'");
+        }
+        if (!str(c, "manaCost").isEmpty()
+                || (c.has("manaValue") && c.get("manaValue").isJsonPrimitive() && c.get("manaValue").getAsInt() != 0)) {
+            out.add("face-down card '" + cid + "' (" + where + ") leaks mana cost");
+        }
+        String colorText = str(c, "colorText");
+        if (!"Colorless".equals(colorText)) {
+            out.add("face-down card '" + cid + "' (" + where + ") leaks color '" + colorText + "'");
+        }
+        if (!str(c, "setCode").isEmpty() || !str(c, "cardNumber").isEmpty()) {
+            out.add("face-down card '" + cid + "' (" + where + ") leaks set/number");
+        }
+        JsonArray rules = array(c, "rules");
+        if (!str(c, "rulesText").isEmpty() || (rules != null && rules.size() > 0)) {
+            out.add("face-down card '" + cid + "' (" + where + ") leaks rules text");
+        }
+        if (c.has("classLevel") || c.has("sagaChapters")) {
+            out.add("face-down card '" + cid + "' (" + where + ") leaks level metadata");
+        }
+        for (String flag : new String[]{"isLand", "isArtifact", "isEnchantment", "isInstant", "isSorcery",
+                "isPlaneswalker", "isBattle"}) {
+            if (c.has(flag) && c.get(flag).isJsonPrimitive() && c.get(flag).getAsBoolean()) {
+                out.add("face-down card '" + cid + "' (" + where + ") leaks " + flag);
+            }
+        }
     }
 
     private static JsonArray array(JsonObject o, String key) {

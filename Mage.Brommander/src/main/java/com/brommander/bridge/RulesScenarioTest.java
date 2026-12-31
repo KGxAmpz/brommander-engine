@@ -95,6 +95,7 @@ public final class RulesScenarioTest {
         runScenario("legend_rule_state_based", RulesScenarioTest::legendRuleStateBased);
         runScenario("token_doubling_season", RulesScenarioTest::tokenDoublingSeason);
         runScenario("battle_siege_defeat", RulesScenarioTest::battleSiegeDefeat);
+        runScenario("face_down_privacy_and_level_metadata", RulesScenarioTest::faceDownPrivacyAndLevelMetadata);
 
         if (writeFixtures) {
             writeFixtureFile();
@@ -2070,6 +2071,15 @@ public final class RulesScenarioTest {
                 addFixture(scenario, "battle_transform_after_defeat", h, h.finalState("A"), "A");
                 break;
             }
+            case "face_down_privacy_and_level_metadata": {
+                if (findFaceDownCard(h.finalState("A"), "A") != null) {
+                    addFixture(scenario, "face_down_controller", h, h.finalState("A"), "A");
+                    addFixture(scenario, "face_down_opponent", h, h.finalState("B"), "B");
+                } else if (findCard(h.finalState("A"), "A", "battlefield", "Warlock Class") != null) {
+                    addFixture(scenario, "saga_class_metadata", h, h.finalState("A"), "A");
+                }
+                break;
+            }
             default:
                 break;
         }
@@ -2118,6 +2128,96 @@ public final class RulesScenarioTest {
         } catch (Exception e) {
             check(false, "write fixtures failed: " + e);
         }
+    }
+
+    /**
+     * Face-down privacy + enchantment progress metadata:
+     *  - Soul Summons manifests a Grizzly Bears. The controller's own state keeps
+     *    the identity, while the opponent's state exposes only the public
+     *    face-down creature (no name/subtype/rules/art ids leak).
+     *  - Warlock Class exposes classLevel; Urza's Saga exposes sagaChapters and
+     *    its lore counter survives.
+     */
+    private static void faceDownPrivacyAndLevelMetadata() {
+        try (RulesHarness h = RulesHarness.commanderDuel("A", "B")
+                .startingPlayer("A")
+                .stopOn(1, PhaseStep.POSTCOMBAT_MAIN)) {
+            h.player("A").battlefield("Plains", "Plains")
+                    .library("Grizzly Bears")
+                    .hand("Soul Summons");
+            h.player("A").cast("Soul Summons");
+            h.run();
+            check(h.invariantIssues().isEmpty(), "face-down invariants: " + h.invariantIssues());
+            check(h.errors().isEmpty(), "face-down harness errors: " + h.errors());
+            check(h.unfiredActions().isEmpty(), "Soul Summons fired: " + h.unfiredActions());
+            JsonObject own = h.finalState("A");
+            JsonObject opp = h.finalState("B");
+            JsonObject ownFd = findFaceDownCard(own, "A");
+            JsonObject oppFd = findFaceDownCard(opp, "A");
+            check(ownFd != null && oppFd != null, "manifested permanent visible to both seats");
+            if (ownFd != null && oppFd != null) {
+                check(RulesInvariants.str(ownFd, "name").contains("Grizzly Bears"),
+                        "controller can identify own face-down card (got "
+                                + RulesInvariants.str(ownFd, "name") + ")");
+                check(!boolVal(ownFd, "faceDownHidden"), "controller faceDownHidden=false");
+                check("Face-down creature".equals(RulesInvariants.str(oppFd, "name")),
+                        "opponent sees generic face-down name (got "
+                                + RulesInvariants.str(oppFd, "name") + ")");
+                check(boolVal(oppFd, "faceDownHidden"), "opponent faceDownHidden=true");
+                check("Creature".equals(RulesInvariants.str(oppFd, "typeLine")),
+                        "opponent type line hides creature subtype (got "
+                                + RulesInvariants.str(oppFd, "typeLine") + ")");
+                check(RulesInvariants.str(oppFd, "rulesText").isEmpty(),
+                        "opponent sees no rules text");
+                check("2".equals(RulesInvariants.str(oppFd, "power"))
+                                && "2".equals(RulesInvariants.str(oppFd, "toughness")),
+                        "opponent sees public 2/2 face-down creature");
+                check("".equals(RulesInvariants.str(oppFd, "setCode"))
+                                && "".equals(RulesInvariants.str(oppFd, "cardNumber")),
+                        "opponent sees no set/number info");
+                String oppJson = oppFd.toString();
+                check(!oppJson.contains("Grizzly") && !oppJson.contains("Bear"),
+                        "opponent face-down JSON has no identity leak: " + oppJson);
+            }
+            captureFixtureIfWriting("face_down_privacy_and_level_metadata", h);
+        }
+        try (RulesHarness h = RulesHarness.commanderDuel("A", "B")
+                .startingPlayer("A")
+                .stopOn(1, PhaseStep.POSTCOMBAT_MAIN)) {
+            h.player("A").battlefield("Warlock Class").hand("Urza's Saga");
+            h.player("A").play("Urza's Saga");
+            h.run();
+            check(h.invariantIssues().isEmpty(), "class/saga invariants: " + h.invariantIssues());
+            check(h.errors().isEmpty(), "class/saga harness errors: " + h.errors());
+            check(h.unfiredActions().isEmpty(), "Urza's Saga played: " + h.unfiredActions());
+            JsonObject st = h.finalState("A");
+            JsonObject klass = findCard(st, "A", "battlefield", "Warlock Class");
+            JsonObject saga = findCard(st, "A", "battlefield", "Urza's Saga");
+            check(klass != null && klass.has("classLevel") && klass.get("classLevel").getAsInt() == 1,
+                    "Class enchantment exposes classLevel=1 (got "
+                            + (klass != null && klass.has("classLevel") ? klass.get("classLevel") : "missing") + ")");
+            check(saga != null && saga.has("sagaChapters") && saga.get("sagaChapters").getAsInt() == 3,
+                    "Saga exposes sagaChapters=3 (got "
+                            + (saga != null && saga.has("sagaChapters") ? saga.get("sagaChapters") : "missing") + ")");
+            check(saga != null && counterCount(saga, "lore") == 1,
+                    "Saga carries its public lore counter");
+            check(klass != null && !klass.has("sagaChapters"), "Class is not tagged as a Saga");
+            check(saga != null && !saga.has("classLevel"), "Saga is not tagged as a Class");
+            captureFixtureIfWriting("face_down_privacy_and_level_metadata", h);
+        }
+    }
+
+    private static JsonObject findFaceDownCard(JsonObject state, String playerName) {
+        JsonObject p = player(state, playerName);
+        if (p == null || !p.has("battlefield") || !p.get("battlefield").isJsonArray()) {
+            return null;
+        }
+        for (JsonElement ce : p.getAsJsonArray("battlefield")) {
+            if (ce.isJsonObject() && boolVal(ce.getAsJsonObject(), "isFaceDown")) {
+                return ce.getAsJsonObject();
+            }
+        }
+        return null;
     }
 
     private static boolean nameEquals(String a, String b) {
