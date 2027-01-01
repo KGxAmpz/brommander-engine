@@ -100,6 +100,9 @@ public final class PassClockTest {
             PassClock c = new PassClock(h);
             h.pending.add("q1");
             long t0 = System.currentTimeMillis();
+            // Deterministic reconnect snapshot: freeze the clock so a loaded
+            // machine cannot fire the 400 ms timer between arm() and snapshot().
+            PassClock.testNowMs = 1_000_000L;
             check(c.arm(1, "q1"), "arm accepts the pending step-ending pass");
             check(c.isArmed() && "q1".equals(c.armedQueryId()) && c.armedSeat() == 1,
                     "clock is armed for seat 1 / q1");
@@ -113,11 +116,13 @@ public final class PassClockTest {
                     "running frame starts at the full remainingMs (" + dur + ")");
             check(r.has("seat") && r.get("seat").getAsInt() == 1, "running frame names the held seat");
             check("pass_timer".equals(r.get("type").getAsString()), "frame type is pass_timer");
+            PassClock.testNowMs = 1_000_100L;
             JsonObject snap = c.snapshot();
+            PassClock.testNowMs = null;
             check(snap != null && "running".equals(snap.get("phase").getAsString())
-                            && snap.get("remainingMs").getAsLong() <= dur
-                            && snap.get("remainingMs").getAsLong() > 0,
-                    "snapshot carries the live remaining time for reconnects");
+                            && snap.get("remainingMs").getAsLong() == dur - 100,
+                    "snapshot carries the live remaining time for reconnects (got "
+                            + (snap == null ? "null" : snap.get("remainingMs")) + ")");
             check(h.delivered.isEmpty(), "nothing is delivered before the clock runs out");
 
             long deadline = t0 + dur + 1200;
@@ -414,6 +419,7 @@ public final class PassClockTest {
         }
 
         PassClock.testOverrideMs = null;
+        PassClock.testNowMs = null;
         System.out.println("== PassClockTest: " + checks + " checks, " + failed + " failed ==");
         if (failed > 0) {
             System.exit(1);

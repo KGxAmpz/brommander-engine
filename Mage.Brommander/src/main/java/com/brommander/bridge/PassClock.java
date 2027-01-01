@@ -50,6 +50,8 @@ final class PassClock {
     static final long DEFAULT_MS = 4000L;
     /** Package-private override so the self-test does not wait the full 4 s. */
     static volatile Long testOverrideMs = null;
+    /** Package-private wall-clock override for deterministic snapshot checks (null = real clock). */
+    static volatile Long testNowMs = null;
     static final String PHASE_RUNNING = "running";
     static final String PHASE_FIRED = "fired";
     static final String PHASE_CANCELLED = "cancelled";
@@ -75,6 +77,11 @@ final class PassClock {
 
     private final Hooks hooks;
     private final Object lock = new Object();
+
+    private static long nowMs() {
+        Long test = testNowMs;
+        return test != null ? test : System.currentTimeMillis();
+    }
     private final ScheduledExecutorService exec = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "brommander-pass-clock");
         t.setDaemon(true);
@@ -115,7 +122,7 @@ final class PassClock {
             if (queryId == null) {
                 return null;
             }
-            long elapsed = Math.max(0L, System.currentTimeMillis() - startedAtMs);
+            long elapsed = Math.max(0L, nowMs() - startedAtMs);
             return runningMessage(seat, queryId, durationMs, Math.max(0L, durationMs - elapsed));
         }
     }
@@ -140,7 +147,7 @@ final class PassClock {
             }
             dur = configuredMs();
             durationMs = dur;
-            startedAtMs = System.currentTimeMillis();
+            startedAtMs = nowMs();
             fired = false;
             if (dur <= 0) {
                 // Clock disabled (BROMMANDER_PASS_CLOCK_MS=0): pass right away.
