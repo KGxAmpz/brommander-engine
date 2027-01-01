@@ -55,16 +55,13 @@ public enum CardRepository {
     ));
 
     CardRepository() {
-        File file = new File("db");
-        if (!file.exists()) {
-            file.mkdirs();
-        }
+        DatabaseUtils.getDbDirFile();
         try {
             ConnectionSource connectionSource = new JdbcConnectionSource(DatabaseUtils.prepareH2Connection(DatabaseUtils.DB_NAME_CARDS, true));
 
             boolean isObsolete = RepositoryUtil.isDatabaseObsolete(connectionSource, VERSION_ENTITY_NAME, CARD_DB_VERSION);
-            boolean isNewBuild = RepositoryUtil.isNewBuildRun(connectionSource, VERSION_ENTITY_NAME, CardRepository.class); // recreate db on new build
-            if (isObsolete || isNewBuild) {
+            boolean isContentStale = RepositoryUtil.isContentVersionStale(connectionSource, VERSION_ENTITY_NAME + "Content", CARD_CONTENT_VERSION);
+            if (isObsolete || isContentStale) {
                 //System.out.println("Local cards db is outdated, cleaning...");
                 TableUtils.dropTable(connectionSource, CardInfo.class, true);
             }
@@ -101,6 +98,12 @@ public enum CardRepository {
 
     public void saveCards(final List<CardInfo> newCards, long newContentVersion) {
         if (newCards == null || newCards.isEmpty()) {
+            // Even an empty incremental scan brings the stored content version current.
+            try {
+                setContentVersion(newContentVersion);
+            } catch (Exception ex) {
+                //
+            }
             return;
         }
 
@@ -123,6 +126,48 @@ public enum CardRepository {
         } catch (Exception ex) {
             //
         }
+    }
+
+    /**
+     * True when the local card table was built from the current content version
+     * and actually contains cards. Used by CardScanner to skip the full scan.
+     */
+    public boolean isCacheCurrent() {
+        try {
+            if (cardsDao == null) {
+                return false;
+            }
+            long stored = RepositoryUtil.getDatabaseVersion(
+                    cardsDao.getConnectionSource(), VERSION_ENTITY_NAME + "Content");
+            if (stored != CARD_CONTENT_VERSION) {
+                return false;
+            }
+            return !cardsDao.queryBuilder().limit(1L).query().isEmpty();
+        } catch (Exception e) {
+            logger.warn("Could not check card database cache state: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /** One-query snapshot of existing (setCode, cardNumber) keys for batched scans. */
+    public Set<String> getExistingSetCardKeys() {
+        Set<String> keys = new HashSet<>();
+        try {
+            List<CardInfo> rows = cardsDao.queryBuilder()
+                    .selectColumns("setCode", "cardNumber")
+                    .query();
+            for (CardInfo row : rows) {
+                keys.add(cardKey(row.getSetCode(), row.getCardNumber()));
+            }
+        } catch (SQLException e) {
+            logger.error("Error loading existing card keys from DB: " + e, e);
+            processMemoryErrors(e);
+        }
+        return keys;
+    }
+
+    public static String cardKey(String setCode, String cardNumber) {
+        return (setCode == null ? "" : setCode) + "\u0000" + (cardNumber == null ? "" : cardNumber);
     }
 
     private static final String[] NAME_QUERY_COLUMNS = {

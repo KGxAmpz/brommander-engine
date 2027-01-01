@@ -64,6 +64,27 @@ public final class RepositoryUtil {
         return dbVersions.isEmpty();
     }
 
+    /**
+     * True when a stored content-version row exists and differs from the current
+     * constant. Missing rows mean a fresh database (not stale).
+     */
+    public static boolean isContentVersionStale(ConnectionSource connectionSource, String entityName, long expectedVersion) throws SQLException {
+        TableUtils.createTableIfNotExists(connectionSource, DatabaseVersion.class);
+        Dao<DatabaseVersion, Object> versionDao = DaoManager.createDao(connectionSource, DatabaseVersion.class);
+        QueryBuilder<DatabaseVersion, Object> queryBuilder = versionDao.queryBuilder();
+        queryBuilder.where().eq("entity", new SelectArg(entityName));
+        List<DatabaseVersion> versions = versionDao.query(queryBuilder.prepare());
+        if (versions.isEmpty()) {
+            return false;
+        }
+        for (DatabaseVersion v : versions) {
+            if (v.getVersion() == null || v.getVersion() != expectedVersion) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static boolean isNewBuildRun(ConnectionSource connectionSource, String entityName, Class clazz) throws SQLException {
         // build time checks only for releases, not runtime (e.g. IDE debug)
         // that's check uses for cards db cleanup on new version/build

@@ -2,6 +2,8 @@ package mage.cards.repository;
 
 import mage.util.DebugUtil;
 
+import java.io.File;
+
 /**
  * Helper class for database
  *
@@ -18,6 +20,23 @@ public class DatabaseUtils {
     public static final String DB_NAME_RECORDS = "table_record.db";
     public static final String DB_NAME_STATS = "user_stats.db";
 
+    /** Optional override for tests/launchers; default stays the historical ./db folder. */
+    public static String getDbDir() {
+        String dir = System.getProperty("brommander.dbDir");
+        if (dir == null || dir.trim().isEmpty()) {
+            dir = "db";
+        }
+        return dir.trim();
+    }
+
+    public static File getDbDirFile() {
+        File file = new File(getDbDir());
+        if (!file.exists()) {
+            file.mkdirs();
+        }
+        return file;
+    }
+
     /**
      * Prepare JDBC connection string and setup additional params for H2 databases
      *
@@ -26,7 +45,15 @@ public class DatabaseUtils {
      */
     public static String prepareH2Connection(String dbName, boolean improveCaches) {
         // example: jdbc:h2:file:./db/cards.h2;AUTO_SERVER=TRUE;IGNORECASE=TRUE
-        String res = String.format("jdbc:h2:file:./db/%s", dbName);
+        String dir = getDbDir().replace('\\', '/');
+        if (!dir.startsWith("./") && !dir.startsWith("/") && !dir.startsWith("../")
+                && !dir.matches("^[A-Za-z]:/.*")) {
+            dir = "./" + dir;
+        }
+        if (dir.endsWith("/")) {
+            dir = dir.substring(0, dir.length() - 1);
+        }
+        String res = String.format("jdbc:h2:file:%s/%s", dir, dbName);
 
         // shared params
         res += ";AUTO_SERVER=TRUE"; // open database in mix mode (first open by new thread, second open by new jvm-process)

@@ -37,16 +37,13 @@ public enum ExpansionRepository {
     public boolean instanceInitialized = false;
 
     ExpansionRepository() {
-        File file = new File("db");
-        if (!file.exists()) {
-            file.mkdirs();
-        }
+        DatabaseUtils.getDbDirFile();
         try {
             ConnectionSource connectionSource = new JdbcConnectionSource(DatabaseUtils.prepareH2Connection(DatabaseUtils.DB_NAME_CARDS, true));
 
             boolean isObsolete = RepositoryUtil.isDatabaseObsolete(connectionSource, VERSION_ENTITY_NAME, EXPANSION_DB_VERSION);
-            boolean isNewBuild = RepositoryUtil.isNewBuildRun(connectionSource, VERSION_ENTITY_NAME, ExpansionRepository.class); // recreate db on new build
-            if (isObsolete || isNewBuild) {
+            boolean isContentStale = RepositoryUtil.isContentVersionStale(connectionSource, VERSION_ENTITY_NAME + "Content", EXPANSION_CONTENT_VERSION);
+            if (isObsolete || isContentStale) {
                 //System.out.println("Local sets db is outdated, cleaning...");
                 TableUtils.dropTable(connectionSource, ExpansionInfo.class, true);
             }
@@ -237,5 +234,23 @@ public enum ExpansionRepository {
 
     public long getContentVersionConstant() {
         return EXPANSION_CONTENT_VERSION;
+    }
+
+    /** True when the local expansion table matches the current content version and has rows. */
+    public boolean isCacheCurrent() {
+        try {
+            if (expansionDao == null) {
+                return false;
+            }
+            long stored = RepositoryUtil.getDatabaseVersion(
+                    expansionDao.getConnectionSource(), VERSION_ENTITY_NAME + "Content");
+            if (stored != EXPANSION_CONTENT_VERSION) {
+                return false;
+            }
+            return !expansionDao.queryBuilder().limit(1L).query().isEmpty();
+        } catch (Exception e) {
+            logger.warn("Could not check expansion database cache state: " + e.getMessage());
+            return false;
+        }
     }
 }

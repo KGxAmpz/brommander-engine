@@ -82,7 +82,7 @@ public final class BridgeMain {
         Diagnostics.configureBridgeLogging();
         System.out.println("Bridge diagnostics dir: " + Diagnostics.logRoot().toAbsolutePath());
         System.out.println("Bridge deck data dir: " + new File(dataDir).getAbsolutePath());
-        System.out.println("Scanning XMage card database (first run can take ~35s, cached ~15s)...");
+        System.out.println("Checking Brommander Engine card database...");
         System.out.flush();
         if (pod) {
             runPod(port, bind == null ? "0.0.0.0" : bind, dataDir, readyFile, hostInfo, maxSeats);
