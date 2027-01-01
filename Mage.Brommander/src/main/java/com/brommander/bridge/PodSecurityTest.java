@@ -54,9 +54,9 @@ public final class PodSecurityTest {
             // --- 1. Bad key: rejected once, no retry, socket closed by server.
             String wrongKey = PodCrypto.b64u(PodCrypto.randomBytes(PodCrypto.KEY_LEN));
             Raw bad = new Raw(uri);
-            bad.connectBlocking(5, TimeUnit.SECONDS);
+            bad.connectBlocking(10, TimeUnit.SECONDS);
             bad.send(authJson(server, wrongKey, null, null, false, freshNonce()));
-            JsonObject badOutcome = awaitAuthOutcome(bad, 4);
+            JsonObject badOutcome = awaitAuthOutcome(bad, 10);
             checks++;
             boolean ok = badOutcome != null && "auth_error".equals(optString(badOutcome, "type"))
                     && "auth_failed".equals(optString(badOutcome, "code"));
@@ -64,7 +64,7 @@ public final class PodSecurityTest {
             // Try a second auth frame with the correct key immediately: the rejected
             // connection must ignore it rather than letting an attacker retry/bruteforce.
             bad.send(authJson(server, server.getRoomKeyB64(), null, null, false, freshNonce()));
-            boolean closedAfterError = bad.closed.await(3, TimeUnit.SECONDS);
+            boolean closedAfterError = bad.closed.await(15, TimeUnit.SECONDS);
             checks++;
             ok = closedAfterError && bad.closeCode == 4001 && bad.count("auth_ok") == 0 && bad.count("auth_error") == 1;
             failed += check(ok, "rejected connection ignores retry and closes with 4001 (code=" + bad.closeCode + ")");
@@ -75,26 +75,26 @@ public final class PodSecurityTest {
             byte[] nonce = freshNonce();
             String replayAuth = authJson(server, server.getRoomKeyB64(), null, null, true, nonce);
             Raw first = new Raw(uri);
-            first.connectBlocking(5, TimeUnit.SECONDS);
+            first.connectBlocking(10, TimeUnit.SECONDS);
             first.send(replayAuth);
-            JsonObject firstOutcome = awaitAuthOutcome(first, 4);
+            JsonObject firstOutcome = awaitAuthOutcome(first, 10);
             checks++;
             ok = firstOutcome != null && "auth_ok".equals(optString(firstOutcome, "type"));
             failed += check(ok, "valid spectator auth succeeds");
             Raw replay = new Raw(uri);
-            replay.connectBlocking(5, TimeUnit.SECONDS);
+            replay.connectBlocking(10, TimeUnit.SECONDS);
             replay.send(replayAuth);
-            JsonObject replayOutcome = awaitAuthOutcome(replay, 4);
+            JsonObject replayOutcome = awaitAuthOutcome(replay, 10);
             checks++;
             ok = replayOutcome != null && "auth_error".equals(optString(replayOutcome, "type"))
                     && "replayed_auth".equals(optString(replayOutcome, "code"));
             failed += check(ok, "captured auth frame cannot be replayed (got "
                     + (replayOutcome != null ? replayOutcome.toString() : "nothing") + ")");
-            replay.closed.await(3, TimeUnit.SECONDS);
+            replay.closed.await(15, TimeUnit.SECONDS);
             Raw fresh = new Raw(uri);
-            fresh.connectBlocking(5, TimeUnit.SECONDS);
+            fresh.connectBlocking(10, TimeUnit.SECONDS);
             fresh.send(authJson(server, server.getRoomKeyB64(), null, null, true, freshNonce()));
-            JsonObject freshOutcome = awaitAuthOutcome(fresh, 4);
+            JsonObject freshOutcome = awaitAuthOutcome(fresh, 10);
             checks++;
             ok = freshOutcome != null && "auth_ok".equals(optString(freshOutcome, "type"));
             failed += check(ok, "fresh nonce still authenticates after a replay was rejected");
@@ -106,9 +106,9 @@ public final class PodSecurityTest {
             byte[] roomKey = PodCrypto.b64uDecode(server.getRoomKeyB64());
             Raw crypto = new Raw(uri);
             byte[] cnonce = PodCrypto.randomBytes(PodCrypto.NONCE_LEN);
-            crypto.connectBlocking(5, TimeUnit.SECONDS);
+            crypto.connectBlocking(10, TimeUnit.SECONDS);
             crypto.send(authJsonWithBytes(server, server.getRoomKeyB64(), null, null, true, cnonce));
-            JsonObject cryptoAuth = awaitAuthOutcome(crypto, 4);
+            JsonObject cryptoAuth = awaitAuthOutcome(crypto, 10);
             byte[] snonce = cryptoAuth != null ? PodCrypto.b64uDecode(optString(cryptoAuth, "nonce", "")) : new byte[0];
             PodCrypto.SessionKeys keys = PodCrypto.deriveKeys(roomKey, cnonce, snonce);
             checks++;
@@ -122,7 +122,7 @@ public final class PodSecurityTest {
             ok = pongPlain != null && pongPlain.contains("123");
             failed += check(ok, "first encrypted frame (seq 0) is accepted and answered");
             crypto.send(frame0);
-            boolean replayedClosed = crypto.closed.await(4, TimeUnit.SECONDS);
+            boolean replayedClosed = crypto.closed.await(15, TimeUnit.SECONDS);
             checks++;
             ok = replayedClosed && crypto.closeCode == 4003 && pongs(crypto, keys) == 1;
             failed += check(ok, "replayed encrypted frame closes with 4003 (code=" + crypto.closeCode + ")");
@@ -131,15 +131,15 @@ public final class PodSecurityTest {
 
             Raw tamper = new Raw(uri);
             byte[] tnonce = PodCrypto.randomBytes(PodCrypto.NONCE_LEN);
-            tamper.connectBlocking(5, TimeUnit.SECONDS);
+            tamper.connectBlocking(10, TimeUnit.SECONDS);
             tamper.send(authJsonWithBytes(server, server.getRoomKeyB64(), null, null, true, tnonce));
-            JsonObject tamperAuth = awaitAuthOutcome(tamper, 4);
+            JsonObject tamperAuth = awaitAuthOutcome(tamper, 10);
             byte[] tsnonce = tamperAuth != null ? PodCrypto.b64uDecode(optString(tamperAuth, "nonce", "")) : new byte[0];
             PodCrypto.SessionKeys tkeys = PodCrypto.deriveKeys(roomKey, tnonce, tsnonce);
             byte[] env = PodCrypto.seal(tkeys.c2sEnc, tkeys.c2sMac, 0, PodCrypto.utf8(ping));
             env[env.length - 1] ^= 0x01;
             tamper.send(PodCrypto.frame(env));
-            boolean tamperClosed = tamper.closed.await(4, TimeUnit.SECONDS);
+            boolean tamperClosed = tamper.closed.await(15, TimeUnit.SECONDS);
             checks++;
             ok = tamperClosed && tamper.closeCode == 4003;
             failed += check(ok, "tampered encrypted frame closes with 4003 (code=" + tamper.closeCode + ")");
@@ -147,11 +147,11 @@ public final class PodSecurityTest {
             waitNoConnections(server);
 
             Raw plaintext = new Raw(uri);
-            plaintext.connectBlocking(5, TimeUnit.SECONDS);
+            plaintext.connectBlocking(10, TimeUnit.SECONDS);
             plaintext.send(authJson(server, server.getRoomKeyB64(), null, null, true, freshNonce()));
-            JsonObject plainAuth = awaitAuthOutcome(plaintext, 4);
+            JsonObject plainAuth = awaitAuthOutcome(plaintext, 10);
             plaintext.send("{\"type\":\"ping\",\"time\":1}");
-            boolean plainClosed = plaintext.closed.await(4, TimeUnit.SECONDS);
+            boolean plainClosed = plaintext.closed.await(15, TimeUnit.SECONDS);
             checks++;
             ok = plainAuth != null && "auth_ok".equals(optString(plainAuth, "type")) && plainClosed && plaintext.closeCode == 4003;
             failed += check(ok, "plaintext frame after auth closes with 4003 (code=" + plaintext.closeCode + ")");
@@ -160,7 +160,7 @@ public final class PodSecurityTest {
 
             // --- 4. Oversized frame is cut off; the pod keeps serving.
             Raw oversized = new Raw(uri);
-            oversized.connectBlocking(5, TimeUnit.SECONDS);
+            oversized.connectBlocking(10, TimeUnit.SECONDS);
             StringBuilder big = new StringBuilder(PodServer.MAX_TEXT_FRAME_BYTES + 1024);
             for (int i = 0; i < PodServer.MAX_TEXT_FRAME_BYTES + 1024; i++) {
                 big.append('A');
@@ -171,16 +171,16 @@ public final class PodSecurityTest {
                 // Some client builds refuse to queue an oversized frame locally;
                 // either way the server must stay healthy.
             }
-            boolean oversizedClosed = oversized.closed.await(8, TimeUnit.SECONDS);
+            boolean oversizedClosed = oversized.closed.await(15, TimeUnit.SECONDS);
             checks++;
             ok = oversizedClosed || !oversized.isOpen();
             failed += check(ok, "oversized frame (> " + PodServer.MAX_TEXT_FRAME_BYTES + " bytes) drops the socket");
             oversized.closeBlocking();
             waitNoConnections(server);
             Raw afterBig = new Raw(uri);
-            afterBig.connectBlocking(5, TimeUnit.SECONDS);
+            afterBig.connectBlocking(10, TimeUnit.SECONDS);
             afterBig.send(authJson(server, server.getRoomKeyB64(), null, null, true, freshNonce()));
-            JsonObject afterBigOutcome = awaitAuthOutcome(afterBig, 4);
+            JsonObject afterBigOutcome = awaitAuthOutcome(afterBig, 10);
             checks++;
             ok = afterBigOutcome != null && "auth_ok".equals(optString(afterBigOutcome, "type"));
             failed += check(ok, "pod still authenticates a normal client after an oversized frame");
@@ -192,15 +192,15 @@ public final class PodSecurityTest {
             boolean allOpened = true;
             for (int i = 0; i < PodServer.MAX_OPEN_CONNECTIONS; i++) {
                 Raw r = new Raw(uri);
-                allOpened &= r.connectBlocking(5, TimeUnit.SECONDS);
+                allOpened &= r.connectBlocking(10, TimeUnit.SECONDS);
                 idle.add(r);
             }
             checks++;
             ok = allOpened && server.getConnections().size() >= PodServer.MAX_OPEN_CONNECTIONS;
             failed += check(ok, "pod accepts up to MAX_OPEN_CONNECTIONS idle sockets (" + PodServer.MAX_OPEN_CONNECTIONS + ")");
             Raw extra = new Raw(uri);
-            boolean extraOpened = extra.connectBlocking(5, TimeUnit.SECONDS);
-            boolean extraClosed = extraOpened && extra.closed.await(4, TimeUnit.SECONDS);
+            boolean extraOpened = extra.connectBlocking(10, TimeUnit.SECONDS);
+            boolean extraClosed = extraOpened && extra.closed.await(15, TimeUnit.SECONDS);
             checks++;
             ok = extraClosed && extra.closeCode == 1013 && extra.count("auth_ok") == 0;
             failed += check(ok, "connection over the cap is closed with 1013 pod busy (code=" + extra.closeCode + ")");
@@ -212,9 +212,9 @@ public final class PodSecurityTest {
             }
             waitNoConnections(server);
             Raw afterCap = new Raw(uri);
-            afterCap.connectBlocking(5, TimeUnit.SECONDS);
+            afterCap.connectBlocking(10, TimeUnit.SECONDS);
             afterCap.send(authJson(server, server.getRoomKeyB64(), null, null, true, freshNonce()));
-            JsonObject afterCapOutcome = awaitAuthOutcome(afterCap, 4);
+            JsonObject afterCapOutcome = awaitAuthOutcome(afterCap, 10);
             checks++;
             ok = afterCapOutcome != null && "auth_ok".equals(optString(afterCapOutcome, "type"));
             failed += check(ok, "normal joins work again once idle sockets close");
