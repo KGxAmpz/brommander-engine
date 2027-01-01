@@ -255,10 +255,14 @@ public final class ZoneMoveWatcher extends Watcher {
         }
         if (from == Zone.LIBRARY) {
             if (!sourceName.isEmpty()) {
-                info.kind = "milled";
+                // Library -> exile is an exile effect (Gonti, Praetor's Grasp,
+                // Prosper's end-step exile, impulse exiles); only the graveyard
+                // destination is a mill.
+                boolean exiled = to == Zone.EXILED;
+                info.kind = exiled ? "exiled" : "milled";
                 info.sourceId = sourceId != null ? sourceId.toString() : "";
                 info.sourceName = sourceName;
-                info.summary = "Milled by " + sourceName;
+                info.summary = (exiled ? "Exiled by " : "Milled by ") + sourceName;
                 putMove(cardId, info);
             } else {
                 moves.remove(cardId);

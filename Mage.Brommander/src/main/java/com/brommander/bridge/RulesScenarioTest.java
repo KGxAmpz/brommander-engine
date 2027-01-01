@@ -2275,6 +2275,12 @@ public final class RulesScenarioTest {
                 String bJson = bExileCard.toString();
                 check(!bJson.contains("Lightning") && !bJson.contains("Bolt") && !bJson.contains("Mountain"),
                         "third seat JSON leaks no identity: " + bJson);
+                JsonObject mr = aExileCard.has("moveReason") && aExileCard.get("moveReason").isJsonObject()
+                        ? aExileCard.getAsJsonObject("moveReason") : null;
+                check(mr != null && "exiled".equals(RulesInvariants.str(mr, "kind")),
+                        "library -> exile move is tagged exiled, not milled: " + mr);
+                check(mr != null && "Exiled by Gonti, Lord of Luxury".equals(RulesInvariants.str(mr, "summary")),
+                        "library -> exile move summary names the exiling effect: " + mr);
             }
             JsonObject pub = aState.deepCopy();
             BridgeJson.redactAllFaceDown(pub);
