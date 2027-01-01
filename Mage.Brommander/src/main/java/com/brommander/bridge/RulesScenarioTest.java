@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -96,6 +97,7 @@ public final class RulesScenarioTest {
         runScenario("token_doubling_season", RulesScenarioTest::tokenDoublingSeason);
         runScenario("battle_siege_defeat", RulesScenarioTest::battleSiegeDefeat);
         runScenario("face_down_privacy_and_level_metadata", RulesScenarioTest::faceDownPrivacyAndLevelMetadata);
+        runScenario("face_down_exile_look_permission", RulesScenarioTest::faceDownExileLookPermission);
 
         if (writeFixtures) {
             writeFixtureFile();
@@ -2080,6 +2082,12 @@ public final class RulesScenarioTest {
                 }
                 break;
             }
+            case "face_down_exile_look_permission": {
+                addFixture(scenario, "face_down_exile_exiler", h, h.finalState("A"), "A");
+                addFixture(scenario, "face_down_exile_owner", h, h.finalState("C"), "C");
+                addFixture(scenario, "face_down_exile_third_seat", h, h.finalState("B"), "B");
+                break;
+            }
             default:
                 break;
         }
@@ -2215,6 +2223,104 @@ public final class RulesScenarioTest {
         for (JsonElement ce : p.getAsJsonArray("battlefield")) {
             if (ce.isJsonObject() && boolVal(ce.getAsJsonObject(), "isFaceDown")) {
                 return ce.getAsJsonObject();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Gonti, Lord of Luxury exiles an opponent's card face down and lets the
+     * exiler look at and play it. The exiler (A) and owner (C) both see the real
+     * card face (faceDownHidden=false); the third seat (B) and a public spectator
+     * snapshot stay redacted; A's priority state lists the card as playable from
+     * C's exile.
+     */
+    private static void faceDownExileLookPermission() {
+        try (RulesHarness h = RulesHarness.commanderFreeForAll("A", "B", "C")
+                .startingPlayer("A")
+                .stopOn(1, PhaseStep.POSTCOMBAT_MAIN)) {
+            h.player("A").battlefield("Swamp", "Swamp", "Swamp", "Swamp", "Mountain")
+                    .hand("Gonti, Lord of Luxury")
+                    .targets("C", "Lightning Bolt");
+            h.player("C").library("Lightning Bolt", "Lightning Bolt", "Lightning Bolt", "Lightning Bolt",
+                    "Lightning Bolt", "Lightning Bolt");
+            h.player("A").cast("Gonti, Lord of Luxury");
+            h.run();
+            check(h.invariantIssues().isEmpty(), "face-down exile invariants: " + h.invariantIssues());
+            check(h.errors().isEmpty(), "face-down exile harness errors: " + h.errors());
+            check(h.unfiredActions().isEmpty(), "Gonti cast fired: " + h.unfiredActions());
+            JsonObject aState = h.finalState("A");
+            JsonObject bState = h.finalState("B");
+            JsonObject cState = h.finalState("C");
+            JsonObject aExileCard = findFaceDownCardInZone(aState, "C", "exile");
+            JsonObject bExileCard = findFaceDownCardInZone(bState, "C", "exile");
+            JsonObject cExileCard = findFaceDownCardInZone(cState, "C", "exile");
+            check(aExileCard != null && bExileCard != null && cExileCard != null,
+                    "all three seats see C's face-down exiled card entry (A=" + aExileCard
+                            + " B=" + bExileCard + " C=" + cExileCard + ")");
+            if (aExileCard != null && bExileCard != null && cExileCard != null) {
+                check("Lightning Bolt".equals(RulesInvariants.str(aExileCard, "name"))
+                                && !boolVal(aExileCard, "faceDownHidden")
+                                && boolVal(aExileCard, "isFaceDown")
+                                && "Instant".equals(RulesInvariants.str(aExileCard, "typeLine")),
+                        "exiler (A) sees Gonti's exiled card face: " + aExileCard);
+                check("Lightning Bolt".equals(RulesInvariants.str(cExileCard, "name"))
+                                && !boolVal(cExileCard, "faceDownHidden"),
+                        "owner (C) sees own face-down exiled card: " + cExileCard);
+                check("Face-down card".equals(RulesInvariants.str(bExileCard, "name"))
+                                && "Card".equals(RulesInvariants.str(bExileCard, "typeLine"))
+                                && RulesInvariants.str(bExileCard, "rulesText").isEmpty()
+                                && boolVal(bExileCard, "faceDownHidden"),
+                        "third seat (B) sees only a hidden face-down card: " + bExileCard);
+                String bJson = bExileCard.toString();
+                check(!bJson.contains("Lightning") && !bJson.contains("Bolt") && !bJson.contains("Mountain"),
+                        "third seat JSON leaks no identity: " + bJson);
+            }
+            JsonObject pub = aState.deepCopy();
+            BridgeJson.redactAllFaceDown(pub);
+            JsonObject pubCard = findFaceDownCardInZone(pub, "C", "exile");
+            check(pubCard != null && "Face-down card".equals(RulesInvariants.str(pubCard, "name"))
+                            && boolVal(pubCard, "faceDownHidden")
+                            && !pubCard.toString().contains("Lightning"),
+                    "public spectator snapshot redacts the exiled face-down card: " + pubCard);
+            String cId = h.id("C").toString();
+            boolean sawExilePlayable = false;
+            for (RulesHarness.Snapshot s : h.snapshotsFor("A")) {
+                if (!s.state.has("playableObjects") || !s.state.get("playableObjects").isJsonObject()) {
+                    continue;
+                }
+                JsonObject po = s.state.getAsJsonObject("playableObjects");
+                for (Map.Entry<String, JsonElement> e : po.entrySet()) {
+                    if (e.getValue() == null || !e.getValue().isJsonObject()) {
+                        continue;
+                    }
+                    JsonObject entry = e.getValue().getAsJsonObject();
+                    if ("exile".equals(RulesInvariants.str(entry, "zone"))
+                            && cId.equals(RulesInvariants.str(entry, "zoneOwnerId"))) {
+                        sawExilePlayable = true;
+                        break;
+                    }
+                }
+                if (sawExilePlayable) {
+                    break;
+                }
+            }
+            check(sawExilePlayable, "exiler's priority state lists Gonti's exiled card as playable from C's exile");
+            captureFixtureIfWriting("face_down_exile_look_permission", h);
+        }
+    }
+
+    private static JsonObject findFaceDownCardInZone(JsonObject state, String playerName, String zone) {
+        JsonObject p = player(state, playerName);
+        if (p == null || !p.has(zone) || !p.get(zone).isJsonArray()) {
+            return null;
+        }
+        for (JsonElement ce : p.getAsJsonArray(zone)) {
+            if (ce.isJsonObject()) {
+                JsonObject c = ce.getAsJsonObject();
+                if (boolVal(c, "isFaceDown")) {
+                    return c;
+                }
             }
         }
         return null;

@@ -368,6 +368,35 @@ public final class RulesContractTest {
         BridgeJson.applyFaceDownPrivacy(forced, true, controller.toString(), controller, viewer, true);
         check(boolTrue(forced, "faceDownHidden"), "forceHidden redacts even for the controller");
 
+        // Hidden-zone cards (exile): the owner sees them, and a player with a
+        // "you may look at it" effect (Gonti, Praetor's Grasp) sees them too;
+        // every other seat, spectators and forceHidden stay redacted.
+        UUID ownerId = UUID.randomUUID();
+        UUID exiler = UUID.randomUUID();
+        JsonObject ownerView = raw.deepCopy();
+        BridgeJson.applyFaceDownPrivacy(ownerView, true, ownerId.toString(), null, ownerId, false, false);
+        check("Secret Creature".equals(RulesInvariants.str(ownerView, "name"))
+                        && !boolTrue(ownerView, "faceDownHidden"),
+                "owner sees own face-down card in a hidden zone");
+        JsonObject looked = raw.deepCopy();
+        BridgeJson.applyFaceDownPrivacy(looked, true, exiler.toString(), null, ownerId, false, true);
+        check("Secret Creature".equals(RulesInvariants.str(looked, "name"))
+                        && !boolTrue(looked, "faceDownHidden"),
+                "exiler with look permission keeps the face-down card's real face");
+        JsonObject noLook = raw.deepCopy();
+        BridgeJson.applyFaceDownPrivacy(noLook, true, exiler.toString(), null, ownerId, false, false);
+        check(BridgeJson.FACE_DOWN_CREATURE_NAME.equals(RulesInvariants.str(noLook, "name"))
+                        && boolTrue(noLook, "faceDownHidden"),
+                "non-owner without look permission is redacted");
+        JsonObject lookedForced = raw.deepCopy();
+        BridgeJson.applyFaceDownPrivacy(lookedForced, true, exiler.toString(), null, ownerId, true, true);
+        check(boolTrue(lookedForced, "faceDownHidden"), "forceHidden redacts even with look permission");
+        JsonObject stackLook = raw.deepCopy();
+        BridgeJson.applyFaceDownPrivacy(stackLook, true, exiler.toString(), controller, ownerId, false, true);
+        check(BridgeJson.FACE_DOWN_CREATURE_NAME.equals(RulesInvariants.str(stackLook, "name"))
+                        && boolTrue(stackLook, "faceDownHidden"),
+                "controller-owned zone stays controller-only even with look permission");
+
         JsonObject nonCreature = raw.deepCopy();
         nonCreature.addProperty("isCreature", false);
         BridgeJson.redactFaceDown(nonCreature);
