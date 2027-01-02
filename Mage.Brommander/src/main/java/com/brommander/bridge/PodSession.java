@@ -127,6 +127,8 @@ public final class PodSession {
     private volatile boolean started;
     private volatile boolean finished;
     private volatile long lastStateSentMs;
+    /** Players currently auto-resolving a stack chain (Resolve All). */
+    private final Set<UUID> fastResolvingPlayers = ConcurrentHashMap.newKeySet();
     private volatile boolean rollingBack;
     private volatile int startingSeat = -1;
 
@@ -501,6 +503,7 @@ public final class PodSession {
         }
         try {
             passClock.cancel("rewind");
+            fastResolvingPlayers.clear();
             synchronized (queryLock) {
                 queryOwner.clear();
                 pendingByPlayer.clear();
@@ -877,6 +880,7 @@ public final class PodSession {
         }
         finished = true;
         passClock.shutdown();
+        fastResolvingPlayers.clear();
         clearRewindVote();
         try {
             rewindExec.shutdownNow();
@@ -1190,6 +1194,7 @@ public final class PodSession {
                 transport.toSeat(s.seat, log);
                 return;
             }
+            fastResolvingPlayers.remove(event.getPlayerId());
             JsonObject state;
             if (event.getQueryType() == PlayerQueryEvent.QueryType.SELECT) {
                 Map<String, java.io.Serializable> opts = event.getOptions();
@@ -1241,12 +1246,32 @@ public final class PodSession {
                         return;
                     }
                     long now = System.currentTimeMillis();
-                    if (now - lastStateSentMs < 110) {
+                    boolean anyFinalState = false;
+                    for (SeatState s : seats) {
+                        if (s.playerId == null || !fastResolvingPlayers.contains(s.playerId)) {
+                            continue;
+                        }
+                        boolean stillSkipping = s.player != null
+                                && s.player.getPassedUntilStackResolved()
+                                && g.getStack() != null && !g.getStack().isEmpty();
+                        if (!stillSkipping) {
+                            fastResolvingPlayers.remove(s.playerId);
+                            anyFinalState = true;
+                        }
+                    }
+                    if (!anyFinalState && now - lastStateSentMs < 110) {
                         return;
                     }
                     lastStateSentMs = now;
                     for (SeatState s : seats) {
                         if (s.playerId == null) {
+                            continue;
+                        }
+                        if (fastResolvingPlayers.contains(s.playerId)) {
+                            // Fast Resolve All path: send tiny public progress
+                            // instead of serializing the full token board for
+                            // every intermediate trigger.
+                            transport.toSeat(s.seat, BridgeJson.resolveProgress(g, s.playerId));
                             continue;
                         }
                         JsonObject m = new JsonObject();
@@ -1418,9 +1443,16 @@ public final class PodSession {
         }
         try {
             PlayerAction action = PlayerAction.valueOf(actionName.trim().toUpperCase());
+            fastResolvingPlayers.remove(s.playerId);
             passClock.cancel("action");
             g.sendPlayerAction(action, s.playerId, null);
+            if (action == PlayerAction.PASS_PRIORITY_UNTIL_STACK_RESOLVED
+                    && g.getStack() != null && !g.getStack().isEmpty()
+                    && s.player != null && s.player.getPassedUntilStackResolved()) {
+                fastResolvingPlayers.add(s.playerId);
+            }
         } catch (Exception e) {
+            fastResolvingPlayers.remove(s.playerId);
             transport.toSeat(fromSeat, errorMessage("bad_action", "Unknown player action: " + actionName));
         }
     }
@@ -1496,6 +1528,7 @@ public final class PodSession {
 
     /** Host-initiated abort: wakes every human seat so the GAME thread ends. */
     public void abort() {
+        fastResolvingPlayers.clear();
         passClock.shutdown();
         try {
             for (SeatState s : seats) {

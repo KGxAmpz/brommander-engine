@@ -67,6 +67,9 @@ public final class BridgeSession {
     private volatile String pendingQueryId;
     private volatile JsonObject pendingQueryMsg;
     private volatile long lastStateSentMs;
+    /** True after Resolve All until a real query/final state arrives. */
+    private volatile boolean fastResolving;
+    private volatile long lastResolveProgressMs;
     private volatile boolean rollingBack;
     private final AtomicInteger querySeq = new AtomicInteger();
     /** Shared 4 s countdown for step-ending auto-passes (see PassClock). */
@@ -180,6 +183,7 @@ public final class BridgeSession {
             return;
         }
         try {
+            fastResolving = false;
             JsonObject st = new JsonObject();
             st.addProperty("type", "state");
             st.add("state", BridgeJson.state(g, hid, false, false));
@@ -503,6 +507,7 @@ public final class BridgeSession {
 
     private void emitStoppedGameOver(String code, String message) {
         finished = true;
+        fastResolving = false;
         pendingQueryId = null;
         pendingQueryMsg = null;
         passClock.shutdown();
@@ -662,6 +667,7 @@ public final class BridgeSession {
         if (!humanId.equals(event.getPlayerId())) {
             return;
         }
+        fastResolving = false;
         touchProgress();
         try {
             // Test-only fault injection: -Dbrommander.fault=query proves a
@@ -747,6 +753,23 @@ public final class BridgeSession {
                         return;
                     }
                     long now = System.currentTimeMillis();
+                    if (fastResolving) {
+                        HumanPlayer h = human;
+                        boolean stillSkipping = h != null && h.getPassedUntilStackResolved()
+                                && game != null && !game.getStack().isEmpty();
+                        if (stillSkipping) {
+                            if (now - lastResolveProgressMs < 100) {
+                                return;
+                            }
+                            lastResolveProgressMs = now;
+                            sendOut(BridgeJson.resolveProgress(game, humanId));
+                            break;
+                        }
+                        // Stack finished or engine cleared the skip: deliver
+                        // the final full table state immediately.
+                        fastResolving = false;
+                        lastStateSentMs = 0;
+                    }
                     if (now - lastStateSentMs < 90) {
                         return;
                     }
@@ -937,9 +960,17 @@ public final class BridgeSession {
         }
         try {
             PlayerAction action = PlayerAction.valueOf(actionName.trim().toUpperCase());
+            fastResolving = false;
             passClock.cancel("action");
             game.sendPlayerAction(action, humanId, null);
+            if (action == PlayerAction.PASS_PRIORITY_UNTIL_STACK_RESOLVED
+                    && game.getStack() != null && !game.getStack().isEmpty()
+                    && human != null && human.getPassedUntilStackResolved()) {
+                fastResolving = true;
+                lastResolveProgressMs = 0;
+            }
         } catch (Exception e) {
+            fastResolving = false;
             sendError("bad_action", "Unknown player action: " + actionName);
         }
     }
@@ -992,6 +1023,7 @@ public final class BridgeSession {
     }
 
     public void abort() {
+        fastResolving = false;
         stopWatchdog();
         passClock.shutdown();
         GameRecorder rec = recorder;

@@ -45,6 +45,7 @@ public final class RulesContractTest {
         testViewerHandNormalization();
         testFaceDownPrivacy();
         testProliferateSelectionMode();
+        testResolveProgressAndBridgeSettings();
         System.out.println("== RESULT: " + checks + " checks, " + failed + " failed ==");
         for (String f : failures) {
             System.out.println("  FAIL: " + f);
@@ -484,6 +485,24 @@ public final class RulesContractTest {
         JsonObject plain = QueryMapper.query(plainEv, null, pid, "q-plain");
         check(!plain.has("selectionMode"), "plain target query has no selectionMode");
         check(!plain.has("multiSelect"), "plain target query has no multiSelect flag");
+    }
+
+    private static void testResolveProgressAndBridgeSettings() {
+        System.out.println("[resolve progress / bridge settings]");
+        JsonObject prog = BridgeJson.resolveProgress(null, null);
+        check("resolve_progress".equals(RulesInvariants.str(prog, "type")), "resolveProgress type contract");
+        check(prog.has("stackCount") && prog.get("stackCount").getAsInt() == 0,
+                "resolveProgress carries stackCount (0 for null game)");
+        check(!prog.has("players") && !prog.has("myHand") && !prog.has("stack"),
+                "resolveProgress never carries board/hand/stack card data");
+        mage.players.net.UserData ud = BridgePlayers.userData();
+        check(ud.isAutoOrderTrigger(), "bridge human auto-orders identical triggers");
+        check(ud.getUserSkipPrioritySteps() != null
+                        && !ud.getUserSkipPrioritySteps().isStopOnStackNewObjects(),
+                "bridge Resolve All persists through newly created stack objects");
+        check(ud.getUserSkipPrioritySteps().getYourTurn().isUpkeep()
+                        && ud.getUserSkipPrioritySteps().getYourTurn().isEndOfTurn(),
+                "bridge still enables every priority step for client auto-pass");
     }
 
     private static boolean boolTrue(JsonObject o, String key) {

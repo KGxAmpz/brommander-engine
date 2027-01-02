@@ -100,6 +100,7 @@ public final class RulesScenarioTest {
         runScenario("face_down_exile_look_permission", RulesScenarioTest::faceDownExileLookPermission);
         runScenario("staged_mana_payment_signets", RulesScenarioTest::stagedManaPaymentSignets);
         runScenario("staged_mana_payment_cancel_rolls_back", RulesScenarioTest::stagedManaPaymentCancelRollsBack);
+        runScenario("resolve_all_persists_through_new_triggers", RulesScenarioTest::resolveAllPersistsThroughNewTriggers);
 
         if (writeFixtures) {
             writeFixtureFile();
@@ -2436,6 +2437,68 @@ public final class RulesScenarioTest {
                 JsonObject card = findCard(st, "A", "battlefield", nm);
                 check(card != null && !boolVal(card, "tapped"), nm + " stays untapped after cancel");
             }
+        }
+    }
+
+    /**
+     * Resolve All (b15+): using PASS_PRIORITY_UNTIL_STACK_RESOLVED while Raise
+     * the Alarm is on the stack must carry through the spell resolving, the
+     * new ETB triggers created by the Soldier tokens, and the resulting
+     * lifegain/Pridemate triggers without returning to A's priority while the
+     * stack is still non-empty. A final priority window arrives once empty.
+     */
+    private static void resolveAllPersistsThroughNewTriggers() {
+        try (RulesHarness h = RulesHarness.commanderDuel("A", "B")
+                .startingPlayer("A")
+                .stopOn(1, PhaseStep.POSTCOMBAT_MAIN)) {
+            h.player("A").battlefield("Plains", "Plains", "Soul Warden", "Ajani's Pridemate")
+                    .hand("Raise the Alarm")
+                    .ask("soul warden", true)
+                    .ask("gain", true)
+                    .ask("life", true);
+            h.player("A").cast("Raise the Alarm");
+            h.player("A").resolveAll().when(w -> w.stackContains("Raise the Alarm"));
+            h.run();
+            check(h.invariantIssues().isEmpty(), "resolve all invariants: " + h.invariantIssues());
+            check(h.errors().isEmpty(), "resolve all harness errors: " + h.errors());
+            check(h.unfiredActions().isEmpty(), "resolve all action fired: " + h.unfiredActions());
+            int stackPriorityPromptsForA = 0;
+            for (RulesHarness.Snapshot s : h.snapshotsFor("A")) {
+                if (!"SELECT".equals(s.queryType)) {
+                    continue;
+                }
+                if (s.state.has("stack") && s.state.get("stack").isJsonArray()
+                        && s.state.getAsJsonArray("stack").size() > 0) {
+                    stackPriorityPromptsForA++;
+                }
+            }
+            check(stackPriorityPromptsForA == 1,
+                    "one Resolve All skipped every later non-empty-stack priority prompt for A (got "
+                            + stackPriorityPromptsForA + ")");
+            JsonObject st = h.finalState("A");
+            check(life(st, "A") == 42, "two Soul Warden triggers still resolved (A at " + life(st, "A") + ")");
+            int soldierTokens = 0;
+            JsonObject sa = player(st, "A");
+            if (sa != null && sa.has("battlefield")) {
+                for (JsonElement ce : sa.getAsJsonArray("battlefield")) {
+                    if (ce.isJsonObject() && boolVal(ce.getAsJsonObject(), "isToken")
+                            && RulesInvariants.str(ce.getAsJsonObject(), "name").toLowerCase(java.util.Locale.ROOT).contains("soldier")) {
+                        soldierTokens++;
+                    }
+                }
+            }
+            check(soldierTokens == 2, "two Soldier tokens were created (got " + soldierTokens + ")");
+            JsonObject pridemate = findCard(st, "A", "battlefield", "Ajani's Pridemate");
+            check(pridemate != null
+                            && "4".equals(RulesInvariants.str(pridemate, "power"))
+                            && "4".equals(RulesInvariants.str(pridemate, "toughness")),
+                    "Pridemate still received both +1/+1 counters"
+                            + (pridemate != null ? " (is " + RulesInvariants.str(pridemate, "power") + "/"
+                            + RulesInvariants.str(pridemate, "toughness") + ")" : ""));
+            JsonObject stackAfter = st.has("stack") && st.get("stack").isJsonArray()
+                    ? new JsonObject() : new JsonObject();
+            check(st.has("stack") && st.get("stack").isJsonArray() && st.getAsJsonArray("stack").size() == 0,
+                    "stack is empty at the final state");
         }
     }
 

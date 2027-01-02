@@ -22,9 +22,16 @@ final class BridgePlayers {
 
     static UserData userData() {
         UserData userData = UserData.getDefaultUserDataView();
+        // Brommander's Resolve All is intentionally persistent: one action
+        // keeps passing priority until the stack is truly empty, including
+        // triggers created while earlier spells/abilities resolve. Real
+        // choices (targets, modes, optional triggers, trigger order) still
+        // prompt normally.
+        userData.setAutoOrderTrigger(true);
         try {
             UserSkipPrioritySteps userSteps = userData.getUserSkipPrioritySteps();
             if (userSteps != null) {
+                userSteps.setStopOnStackNewObjects(false);
                 for (SkipPrioritySteps steps : new SkipPrioritySteps[]{userSteps.getYourTurn(), userSteps.getOpponentTurn()}) {
                     if (steps == null) {
                         continue;

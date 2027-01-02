@@ -100,6 +100,7 @@ public final class BridgeServer extends WebSocketServer {
         hello.addProperty("name", "brommander-bridge");
         hello.addProperty("status", session != null && !session.isFinished() ? "in_game" : "idle");
         hello.addProperty("passClock", true);
+        hello.addProperty("resolveProgress", true);
         if (session != null) {
             hello.addProperty("gameId", session.getGameId());
         }

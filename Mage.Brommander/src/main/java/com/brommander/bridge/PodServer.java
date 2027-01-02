@@ -658,6 +658,7 @@ public final class PodServer extends WebSocketServer {
             ok.addProperty("type", "auth_ok");
             ok.addProperty("v", PROTOCOL_VERSION);
             ok.addProperty("passClock", true);
+            ok.addProperty("resolveProgress", true);
             ok.addProperty("seat", -1);
             ok.addProperty("isHost", false);
             ok.addProperty("spectator", true);
@@ -780,6 +781,7 @@ public final class PodServer extends WebSocketServer {
         ok.addProperty("type", "auth_ok");
         ok.addProperty("v", PROTOCOL_VERSION);
         ok.addProperty("passClock", true);
+        ok.addProperty("resolveProgress", true);
         ok.addProperty("seat", seat.index);
         ok.addProperty("isHost", seat.host);
         ok.addProperty("name", seat.name);

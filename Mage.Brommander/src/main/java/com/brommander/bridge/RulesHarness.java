@@ -13,6 +13,7 @@ import mage.cards.repository.CardInfo;
 import mage.cards.repository.CardRepository;
 import mage.constants.MultiplayerAttackOption;
 import mage.constants.PhaseStep;
+import mage.constants.PlayerAction;
 import mage.constants.RangeOfInfluence;
 import mage.constants.Zone;
 import mage.game.CommanderDuel;
@@ -237,6 +238,13 @@ public final class RulesHarness implements AutoCloseable {
 
         public ScriptAction activate(String cardName) {
             ScriptAction a = new ScriptAction("activate:" + cardName, "activate", cardName);
+            actions.add(a);
+            return a;
+        }
+
+        /** Activate Resolve All at the next priority window (optionally conditioned). */
+        public ScriptAction resolveAll() {
+            ScriptAction a = new ScriptAction("resolve_all", "resolve_all", "");
             actions.add(a);
             return a;
         }
@@ -1196,6 +1204,11 @@ public final class RulesHarness implements AutoCloseable {
         }
         if (next != null) {
             boolean condOk = next.condition == null || t.window == null || next.condition.test(t.window);
+            if (condOk && "resolve_all".equals(next.kind)) {
+                next.fired = true;
+                h.sendPlayerAction(PlayerAction.PASS_PRIORITY_UNTIL_STACK_RESOLVED, game, null);
+                return;
+            }
             if (condOk) {
                 String sourceId = findScriptedSource(t, next);
                 if (sourceId != null) {

@@ -623,6 +623,55 @@ public final class BridgeJson {
         return state(game, humanId, false, false);
     }
 
+    /**
+     * Tiny frame sent while a seat is auto-resolving a stack chain (Resolve
+     * All). It carries only public phase/stack progress so the bridge never
+     * serializes full token boards for every intermediate trigger. A real
+     * decision or the final state always sends a normal full state message.
+     */
+    public static JsonObject resolveProgress(Game game, UUID humanId) {
+        JsonObject o = new JsonObject();
+        o.addProperty("type", "resolve_progress");
+        if (game == null) {
+            o.addProperty("stackCount", 0);
+            return o;
+        }
+        try {
+            o.addProperty("gameId", game.getId().toString());
+        } catch (Throwable ignore) {
+        }
+        try {
+            o.addProperty("stackCount", game.getStack().size());
+        } catch (Throwable ignore) {
+            o.addProperty("stackCount", 0);
+        }
+        try {
+            o.addProperty("turn", game.getTurnNum());
+        } catch (Throwable ignore) {
+        }
+        try {
+            if (game.getTurnPhaseType() != null) {
+                o.addProperty("phase", game.getTurnPhaseType().name());
+            }
+            if (game.getTurnStepType() != null) {
+                o.addProperty("step", game.getTurnStepType().name());
+            }
+        } catch (Throwable ignore) {
+        }
+        try {
+            UUID activeId = game.getState().getActivePlayerId();
+            UUID priorityId = game.getState().getPriorityPlayerId();
+            o.addProperty("activePlayerId", activeId != null ? activeId.toString() : "");
+            o.addProperty("priorityPlayerId", priorityId != null ? priorityId.toString() : "");
+        } catch (Throwable ignore) {
+        }
+        try {
+            o.addProperty("gameOver", game.hasEnded() || game.getState().isGameOver());
+        } catch (Throwable ignore) {
+        }
+        return o;
+    }
+
     public static JsonObject state(Game game, UUID humanId, boolean includePlayable, boolean includeManaSources) {
         JsonObject root = new JsonObject();
         String viewerId = humanId != null ? humanId.toString() : "";
@@ -647,17 +696,7 @@ public final class BridgeJson {
         root.addProperty("priorityPlayerId", priorityId != null ? priorityId.toString() : "");
         root.addProperty("choosingPlayerId", choosingId != null ? choosingId.toString() : "");
 
-        GameView view;
-        if (includePlayable) {
-            try {
-                view = new GameView(game.getState(), game, humanId, null);
-            } catch (Throwable t) {
-                view = new GameView(game.getState(), game, humanId, null);
-                root.addProperty("viewWarning", t.getClass().getSimpleName() + ": " + s(t.getMessage()));
-            }
-        } else {
-            view = new GameView(game.getState(), game, humanId, null);
-        }
+        GameView view = new GameView(game.getState(), game, humanId, null);
         if (activeId != null) {
             Player ap = game.getPlayer(activeId);
             root.addProperty("activePlayerName", ap != null ? ap.getName() : "");
