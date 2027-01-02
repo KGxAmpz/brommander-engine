@@ -414,8 +414,16 @@ public final class PodServer extends WebSocketServer {
         if (conns.size() >= MAX_OPEN_CONNECTIONS) {
             LOGGER.warn("Pod connection refused from " + conn.getRemoteSocketAddress()
                     + ": " + MAX_OPEN_CONNECTIONS + " open connections");
+            // Delay the close until onOpen returns: closing a socket while the
+            // WebSocket impl is still transitioning to OPEN can drop the close
+            // frame, leaving the peer with a generic 1006/0 instead of 1013.
             try {
-                conn.close(1013, "pod busy");
+                authCloseExec.schedule(() -> {
+                    try {
+                        conn.close(1013, "pod busy");
+                    } catch (Throwable ignore) {
+                    }
+                }, 20L, TimeUnit.MILLISECONDS);
             } catch (Throwable ignore) {
             }
             return;
