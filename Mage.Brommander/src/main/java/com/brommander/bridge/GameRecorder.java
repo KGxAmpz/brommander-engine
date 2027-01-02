@@ -44,6 +44,8 @@ public final class GameRecorder {
     private BufferedWriter logWriter;
     private volatile String lastStateJson = "";
     private volatile long lastStateWriteMs;
+    private volatile long lastProtocolFlushMs;
+    private volatile long lastLogFlushMs;
     private volatile boolean failureWritten;
     private volatile boolean closed;
 
@@ -161,7 +163,16 @@ public final class GameRecorder {
                 line.add("msg", summary);
                 protocolWriter.write(BridgeJson.GSON.toJson(line));
                 protocolWriter.newLine();
-                protocolWriter.flush();
+                // Batch host fan-out diagnostics writes; flush periodically or on
+                // finish/failure instead of paying a flush for every seat update.
+                long now = System.currentTimeMillis();
+                String mtype = message.has("type") && message.get("type").isJsonPrimitive()
+                        ? message.get("type").getAsString() : "";
+                if ("game_over".equals(mtype) || "error".equals(mtype)
+                        || now - lastProtocolFlushMs >= 500L) {
+                    protocolWriter.flush();
+                    lastProtocolFlushMs = now;
+                }
             } catch (Throwable ignore) {
             }
         }
@@ -182,7 +193,11 @@ public final class GameRecorder {
             try {
                 logWriter.write(time + " [" + level + "] " + clean);
                 logWriter.newLine();
-                logWriter.flush();
+                long now = System.currentTimeMillis();
+                if ("error".equals(level) || now - lastLogFlushMs >= 500L) {
+                    logWriter.flush();
+                    lastLogFlushMs = now;
+                }
             } catch (Throwable ignore) {
             }
         }
@@ -192,13 +207,16 @@ public final class GameRecorder {
         if (state == null || closed) {
             return;
         }
-        String json = BridgeJson.GSON.toJson(state);
-        lastStateJson = json;
         long now = System.currentTimeMillis();
         if (now - lastStateWriteMs < 1000L && !lastStateJson.isEmpty()
                 && Files.exists(statePath)) {
             return;
         }
+        // Only serialize the snapshot when it is actually going to be written;
+        // the previous code re-serialized the whole token board on every state
+        // frame and threw the string away inside the throttle window.
+        String json = BridgeJson.GSON.toJson(state);
+        lastStateJson = json;
         synchronized (lock) {
             if (closed) {
                 return;

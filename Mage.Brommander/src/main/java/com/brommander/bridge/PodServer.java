@@ -16,6 +16,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
@@ -24,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -111,6 +113,13 @@ public final class PodServer extends WebSocketServer {
         t.setDaemon(true);
         return t;
     });
+    /** Per-connection ordered outbound serialization/encryption/send workers. */
+    private final ExecutorService sendExec = Executors.newFixedThreadPool(Math.max(4, MAX_SEATS + MAX_SPECTATORS), r -> {
+        Thread t = new Thread(r, "brommander-pod-send");
+        t.setDaemon(true);
+        return t;
+    });
+    private static final int MAX_OUT_QUEUE = 1024;
     private ScheduledFuture<?> heartbeatTask;
 
     private static long configLong(String prop, String env, long fallback) {
@@ -158,6 +167,9 @@ public final class PodServer extends WebSocketServer {
         byte[] s2cMac;
         long sendSeq;
         long recvSeq;
+        final Object outLock = new Object();
+        final ArrayDeque<JsonObject> outQueue = new ArrayDeque<>();
+        boolean drainingOut;
         volatile long lastSeenMs = System.currentTimeMillis();
         /** Set once an auth error was sent: ignore anything else until the close lands. */
         volatile boolean rejected;
@@ -264,6 +276,10 @@ public final class PodServer extends WebSocketServer {
         }
         try {
             heartbeatExec.shutdownNow();
+        } catch (Throwable ignore) {
+        }
+        try {
+            sendExec.shutdownNow();
         } catch (Throwable ignore) {
         }
         deleteUploads();
@@ -1441,16 +1457,73 @@ public final class PodServer extends WebSocketServer {
         broadcastLobby();
     }
 
+    private static boolean isCoalescibleType(String t) {
+        return "state".equals(t) || "resolve_progress".equals(t);
+    }
+
+    /**
+     * Queues an encrypted frame for the per-connection sender worker. The game
+     * thread only does a cheap enqueue: JSON serialization, AES/HMAC and the
+     * possibly-blocking WebSocket send all happen off-thread. Consecutive state
+     * (or resolve-progress) frames replace the previous queued frame of the
+     * same type so a slow seat never builds an unbounded stale backlog.
+     */
     private void sendEncrypted(Conn c, JsonObject message) {
-        if (c == null || !c.authed || c.ws == null) {
+        if (c == null || message == null || !c.authed || c.ws == null || !c.ws.isOpen()) {
             return;
         }
-        if (!c.ws.isOpen()) {
+        String mtype = message.has("type") && message.get("type").isJsonPrimitive()
+                ? message.get("type").getAsString() : "";
+        boolean startWorker = false;
+        synchronized (c.outLock) {
+            if (isCoalescibleType(mtype) && !c.outQueue.isEmpty()) {
+                JsonObject tail = c.outQueue.peekLast();
+                String ttype = tail != null && tail.has("type") && tail.get("type").isJsonPrimitive()
+                        ? tail.get("type").getAsString() : "";
+                if (mtype.equals(ttype)) {
+                    c.outQueue.removeLast();
+                }
+            }
+            while (c.outQueue.size() >= MAX_OUT_QUEUE) {
+                c.outQueue.pollFirst();
+            }
+            c.outQueue.addLast(message);
+            if (!c.drainingOut) {
+                c.drainingOut = true;
+                startWorker = true;
+            }
+        }
+        if (startWorker) {
+            try {
+                sendExec.execute(() -> drainOut(c));
+            } catch (Throwable t) {
+                synchronized (c.outLock) {
+                    c.drainingOut = false;
+                }
+            }
+        }
+    }
+
+    private void drainOut(Conn c) {
+        while (true) {
+            JsonObject msg;
+            synchronized (c.outLock) {
+                msg = c.outQueue.pollFirst();
+                if (msg == null) {
+                    c.drainingOut = false;
+                    return;
+                }
+            }
+            sendEncryptedNow(c, msg);
+        }
+    }
+
+    private void sendEncryptedNow(Conn c, JsonObject message) {
+        if (c == null || message == null || !c.authed || c.ws == null || !c.ws.isOpen()) {
             return;
         }
         // Hold the per-connection lock across seal + send so frame sequence
-        // numbers always reach the wire in order, even when several seat
-        // threads broadcast at the same time (e.g. two guests joining at once).
+        // numbers always reach the wire in order.
         synchronized (c) {
             if (!c.authed || !c.ws.isOpen()) {
                 return;
