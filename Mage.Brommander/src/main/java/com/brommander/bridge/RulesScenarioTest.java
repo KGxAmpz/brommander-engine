@@ -98,6 +98,8 @@ public final class RulesScenarioTest {
         runScenario("battle_siege_defeat", RulesScenarioTest::battleSiegeDefeat);
         runScenario("face_down_privacy_and_level_metadata", RulesScenarioTest::faceDownPrivacyAndLevelMetadata);
         runScenario("face_down_exile_look_permission", RulesScenarioTest::faceDownExileLookPermission);
+        runScenario("staged_mana_payment_signets", RulesScenarioTest::stagedManaPaymentSignets);
+        runScenario("staged_mana_payment_cancel_rolls_back", RulesScenarioTest::stagedManaPaymentCancelRollsBack);
 
         if (writeFixtures) {
             writeFixtureFile();
@@ -2314,6 +2316,152 @@ public final class RulesScenarioTest {
             check(sawExilePlayable, "exiler's priority state lists Gonti's exiled card as playable from C's exile");
             captureFixtureIfWriting("face_down_exile_look_permission", h);
         }
+    }
+
+    /**
+     * Staged mana payment (Brommander): two signets + one land pay a 3-cost
+     * spell without auto-spending the land's mana before the signets can use it.
+     * Tap land (float 1) -> tap signet A (activation {1} auto-paid from pool,
+     * +1 net) -> tap signet B (+1 net) -> pool 3, spell still uncast -> confirm
+     * pay. No nested "Pay {1}" prompt may appear.
+     */
+    private static void stagedManaPaymentSignets() {
+        try (RulesHarness h = RulesHarness.commanderDuel("A", "B")
+                .stagedManaPayment(true)
+                .startingPlayer("A")
+                .stopOn(1, PhaseStep.POSTCOMBAT_MAIN)) {
+            h.player("A").battlefield("Mountain", "Boros Signet", "Dimir Signet").hand("Divination");
+            h.player("A").cast("Divination");
+            h.run();
+            check(h.invariantIssues().isEmpty(), "staged payment invariants: " + h.invariantIssues());
+            check(h.errors().isEmpty(), "staged payment harness errors: " + h.errors());
+            check(h.unfiredActions().isEmpty(), "staged payment action fired: " + h.unfiredActions());
+            List<RulesHarness.Snapshot> manaSnaps = new ArrayList<>();
+            for (RulesHarness.Snapshot s : h.snapshotsFor("A")) {
+                if ("PLAY_MANA".equals(s.queryType)) {
+                    manaSnaps.add(s);
+                }
+            }
+            List<Integer> poolTotals = new ArrayList<>();
+            boolean onlyOuterCost = true;
+            List<String> messages = new ArrayList<>();
+            for (RulesHarness.Snapshot s : manaSnaps) {
+                poolTotals.add(poolTotal(s.state, "A"));
+                messages.add(s.message);
+                if (!s.message.contains("{2}{U}") || s.message.matches("^Pay \\{1\\}.*")) {
+                    onlyOuterCost = false;
+                }
+            }
+            check(manaSnaps.size() == 4, "staged payment asked PLAY_MANA for 3 taps + 1 confirm (got "
+                    + manaSnaps.size() + ", pool " + poolTotals + ")");
+            check(poolTotals.size() >= 4 && poolTotals.get(0) == 0 && poolTotals.get(1) == 1
+                            && poolTotals.get(2) == 2 && poolTotals.get(3) == 3,
+                    "floating pool grows 0 -> 1 -> 2 -> 3 before confirm (got " + poolTotals + ")");
+            check(onlyOuterCost, "no nested signet activation prompt stole the outer PLAY_MANA query: " + messages);
+            if (!manaSnaps.isEmpty()) {
+                JsonObject firstSignet = manaSource(manaSnaps.get(0).state, "Boros Signet");
+                check(firstSignet != null && firstSignet.has("affordableNow")
+                                && !firstSignet.get("affordableNow").getAsBoolean(),
+                        "Signet reports unaffordable with an empty pool: " + firstSignet);
+                if (firstSignet != null && firstSignet.has("abilities")
+                        && firstSignet.getAsJsonArray("abilities").size() > 0) {
+                    JsonObject ab = firstSignet.getAsJsonArray("abilities").get(0).getAsJsonObject();
+                    check("{1}".equals(RulesInvariants.str(ab, "manaCost")) && boolVal(ab, "needsMana"),
+                            "Signet ability reports its {1} activation cost: " + ab);
+                }
+            }
+            if (manaSnaps.size() > 1) {
+                JsonObject afterLand = manaSource(manaSnaps.get(1).state, "Boros Signet");
+                check(afterLand != null && boolVal(afterLand, "affordableNow"),
+                        "Signet becomes affordable after one mana is floating: " + afterLand);
+            }
+            if (!manaSnaps.isEmpty()) {
+                RulesHarness.Snapshot last = manaSnaps.get(manaSnaps.size() - 1);
+                check(poolTotal(last.state, "A") == 3,
+                        "pool still holds the full 3 floating mana on the confirm prompt before spending (got "
+                                + poolTotal(last.state, "A") + ")");
+            }
+            JsonObject st = h.finalState("A");
+            check(zoneCardNames(st, "A", "graveyard").contains("Divination"),
+                    "Divination was cast and resolved after confirm (graveyard="
+                            + zoneCardNames(st, "A", "graveyard") + ")");
+            check(poolTotal(st, "A") == 0, "confirm spent the floating pool (left=" + poolTotal(st, "A") + ")");
+            for (String nm : new String[]{"Mountain", "Boros Signet", "Dimir Signet"}) {
+                JsonObject card = findCard(st, "A", "battlefield", nm);
+                check(card != null && boolVal(card, "tapped"), nm + " was tapped for mana");
+            }
+        }
+    }
+
+    /**
+     * Staged payment cancel: tap the land and one Signet (floating 2), then
+     * Cancel Payment. The cast is aborted and all taps/floating mana roll back.
+     */
+    private static void stagedManaPaymentCancelRollsBack() {
+        try (RulesHarness h = RulesHarness.commanderDuel("A", "B")
+                .stagedManaPayment(true)
+                .startingPlayer("A")
+                .stopOn(1, PhaseStep.POSTCOMBAT_MAIN)) {
+            h.player("A").battlefield("Mountain", "Boros Signet", "Dimir Signet").hand("Divination");
+            h.player("A").cancelStagedManaAfter(2).cast("Divination");
+            h.run();
+            check(h.invariantIssues().isEmpty(), "staged cancel invariants: " + h.invariantIssues());
+            check(h.errors().isEmpty(), "staged cancel harness errors: " + h.errors());
+            int manaPrompts = 0;
+            boolean sawUnaffordable = false;
+            boolean nestedSignetPrompt = false;
+            for (RulesHarness.Snapshot s : h.snapshotsFor("A")) {
+                if (!"PLAY_MANA".equals(s.queryType)) {
+                    continue;
+                }
+                manaPrompts++;
+                if (s.message.matches("^Pay \\{1\\}.*")) {
+                    nestedSignetPrompt = true;
+                }
+                JsonObject signet = manaSource(s.state, "Boros Signet");
+                if (signet != null && signet.has("affordableNow") && !boolVal(signet, "affordableNow")) {
+                    sawUnaffordable = true;
+                }
+            }
+            check(manaPrompts == 3, "two taps + cancel produced 3 outer PLAY_MANA prompts (got " + manaPrompts + ")");
+            check(!nestedSignetPrompt, "cancel flow never showed a nested Pay {1} signet prompt");
+            check(sawUnaffordable, "Signets are marked unaffordable with no floating mana");
+            JsonObject st = h.finalState("A");
+            check(handCardNames(st).contains("Divination"), "cancelled payment leaves Divination in hand");
+            check(!zoneCardNames(st, "A", "graveyard").contains("Divination"),
+                    "cancelled payment did not put Divination in the graveyard");
+            check(poolTotal(st, "A") == 0, "cancelled payment restores an empty pool (left="
+                    + poolTotal(st, "A") + ")");
+            for (String nm : new String[]{"Mountain", "Boros Signet", "Dimir Signet"}) {
+                JsonObject card = findCard(st, "A", "battlefield", nm);
+                check(card != null && !boolVal(card, "tapped"), nm + " stays untapped after cancel");
+            }
+        }
+    }
+
+    private static int poolTotal(JsonObject state, String playerName) {
+        JsonObject p = player(state, playerName);
+        if (p == null || !p.has("manaPool") || !p.get("manaPool").isJsonObject()) {
+            return -1;
+        }
+        JsonObject pool = p.getAsJsonObject("manaPool");
+        int total = 0;
+        for (String key : new String[]{"white", "blue", "black", "red", "green", "colorless"}) {
+            total += pool.has(key) ? pool.get(key).getAsInt() : 0;
+        }
+        return total;
+    }
+
+    private static JsonObject manaSource(JsonObject state, String name) {
+        if (state == null || !state.has("manaSources") || !state.get("manaSources").isJsonArray()) {
+            return null;
+        }
+        for (JsonElement e : state.getAsJsonArray("manaSources")) {
+            if (e.isJsonObject() && nameEquals(RulesInvariants.str(e.getAsJsonObject(), "name"), name)) {
+                return e.getAsJsonObject();
+            }
+        }
+        return null;
     }
 
     private static JsonObject findFaceDownCardInZone(JsonObject state, String playerName, String zone) {

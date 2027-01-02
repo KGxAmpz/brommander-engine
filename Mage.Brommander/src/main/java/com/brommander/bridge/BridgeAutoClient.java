@@ -681,6 +681,14 @@ final class BridgeAutoClient extends WebSocketClient {
             pendingManaNeeds.clear();
             pendingManaNeeds.addAll(parseCostNeeds(message));
         }
+        boolean staged = optBool(q, "manaPaymentStaged");
+        if (staged && optBool(q, "manaPaymentReady")) {
+            if (verbose) {
+                System.out.println("    pay mana: floating pool covers cost, confirm");
+            }
+            sendBool(qid, true);
+            return;
+        }
         // Keep tried sources for the whole payment; state signatures change on
         // every tap and must not let the driver retry the same source forever.
         JsonArray sources = st.has("manaSources") && st.get("manaSources").isJsonArray()
@@ -691,6 +699,9 @@ final class BridgeAutoClient extends WebSocketClient {
             JsonObject src = se.getAsJsonObject();
             String id = optString(src, "id", "");
             if (id.isEmpty() || triedManaSources.contains(id)) {
+                continue;
+            }
+            if (staged && src.has("affordableNow") && !optBool(src, "affordableNow")) {
                 continue;
             }
             if (!src.has("abilities") || src.getAsJsonArray("abilities").size() == 0) {

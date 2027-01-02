@@ -138,6 +138,22 @@ public final class RulesContractTest {
         check("uuid|boolean|string|mana".equals(RulesInvariants.str(mana, "responseType")),
                 "PLAY_MANA responseType contract");
         check(mana.has("required") && mana.get("required").getAsBoolean(), "PLAY_MANA required");
+        Map<String, Serializable> stagedOpts = new LinkedHashMap<>();
+        stagedOpts.put("manaPaymentStaged", true);
+        stagedOpts.put("manaPaymentReady", true);
+        JsonObject stagedMana = QueryMapper.query(PlayerQueryEvent.playManaEvent(pid, "Pay {1}{R}", stagedOpts),
+                null, pid, "q1s");
+        check(stagedMana.has("manaPaymentStaged") && stagedMana.get("manaPaymentStaged").getAsBoolean(),
+                "PLAY_MANA staged flag serialized");
+        check(stagedMana.has("manaPaymentReady") && stagedMana.get("manaPaymentReady").getAsBoolean(),
+                "PLAY_MANA ready flag serialized");
+        Map<String, Serializable> notReadyOpts = new LinkedHashMap<>();
+        notReadyOpts.put("manaPaymentStaged", true);
+        notReadyOpts.put("manaPaymentReady", false);
+        JsonObject notReadyMana = QueryMapper.query(PlayerQueryEvent.playManaEvent(pid, "Pay {1}{R}", notReadyOpts),
+                null, pid, "q1n");
+        check(notReadyMana.has("manaPaymentReady") && !notReadyMana.get("manaPaymentReady").getAsBoolean(),
+                "PLAY_MANA ready=false serialized when the pool cannot pay");
 
         JsonObject xmana = QueryMapper.query(PlayerQueryEvent.playXManaEvent(pid, "Choose X"), null, pid, "q2");
         check("boolean".equals(RulesInvariants.str(xmana, "responseType")), "PLAY_X_MANA responseType boolean");

@@ -255,6 +255,7 @@ public final class BridgeSession {
         // STRICT / OFF). XMage's default skip steps would hide End Step,
         // Begin Combat and Upkeep windows even when the player can act there.
         newHuman.setUserData(BridgePlayers.userData());
+        newHuman.setStagedManaPayment(true);
 
         GameOptions options = new GameOptions();
         options.testMode = false;

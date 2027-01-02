@@ -583,6 +583,7 @@ public final class PodSession {
             SeatState s = seats.get(i);
             HumanPlayer p = new HumanPlayer(s.name, RangeOfInfluence.ONE, s.seat);
             p.setUserData(BridgePlayers.userData());
+            p.setStagedManaPayment(true);
             match.addPlayer(p, decks.get(i));
             s.player = p;
             s.playerId = p.getId();

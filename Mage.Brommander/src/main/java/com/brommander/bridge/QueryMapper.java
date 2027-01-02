@@ -235,6 +235,14 @@ public final class QueryMapper {
             case PLAY_MANA:
                 o.addProperty("responseType", "uuid|boolean|string|mana");
                 o.addProperty("required", true);
+                if (options != null) {
+                    if (options.containsKey("manaPaymentStaged")) {
+                        o.addProperty("manaPaymentStaged", Boolean.TRUE.equals(options.get("manaPaymentStaged")));
+                    }
+                    if (options.containsKey("manaPaymentReady")) {
+                        o.addProperty("manaPaymentReady", Boolean.TRUE.equals(options.get("manaPaymentReady")));
+                    }
+                }
                 break;
 
             case PLAY_X_MANA:

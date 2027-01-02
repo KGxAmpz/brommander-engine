@@ -13,6 +13,7 @@ import mage.abilities.Ability;
 import mage.abilities.ActivatedAbility;
 import mage.abilities.SpellAbility;
 import mage.abilities.common.SagaAbility;
+import mage.abilities.costs.mana.ManaCost;
 import mage.abilities.costs.mana.ManaCosts;
 import mage.abilities.keyword.DeathtouchAbility;
 import mage.abilities.keyword.DoubleStrikeAbility;
@@ -37,6 +38,7 @@ import mage.constants.Zone;
 import mage.game.Game;
 import mage.game.permanent.Permanent;
 import mage.game.stack.StackObject;
+import mage.players.ManaPool;
 import mage.players.PlayableObjectStats;
 import mage.players.PlayableObjectsList;
 import mage.players.Player;
@@ -1400,6 +1402,7 @@ public final class BridgeJson {
                     continue;
                 }
                 JsonArray abilities = new JsonArray();
+                boolean sourceAffordable = false;
                 for (Ability ab : p.getAbilities(game)) {
                     if (!(ab instanceof ManaAbility) || !(ab instanceof ActivatedAbility)) {
                         continue;
@@ -1441,6 +1444,26 @@ public final class BridgeJson {
                     } catch (Throwable ignore) {
                     }
                     ao.add("manaTypes", types);
+                    // Staged payment metadata: the activation cost (e.g. Signet
+                    // "{1}") and whether the current floating pool can pay it.
+                    String manaCostText = "";
+                    boolean needsMana = false;
+                    boolean abilityAffordable = true;
+                    try {
+                        ManaCosts<?> activationCost = act.getManaCostsToPay();
+                        if (activationCost != null && !activationCost.isEmpty()) {
+                            needsMana = true;
+                            manaCostText = clean(activationCost.getText());
+                            abilityAffordable = canPoolCoverManaCost(activationCost, human.getManaPool());
+                        }
+                    } catch (Throwable ignore) {
+                    }
+                    ao.addProperty("manaCost", manaCostText);
+                    ao.addProperty("needsMana", needsMana);
+                    ao.addProperty("affordable", abilityAffordable);
+                    if (abilityAffordable) {
+                        sourceAffordable = true;
+                    }
                     abilities.add(ao);
                 }
                 if (abilities.size() == 0) {
@@ -1456,12 +1479,30 @@ public final class BridgeJson {
                 so.addProperty("isEnchantment", p.isEnchantment(game));
                 so.addProperty("isToken", p instanceof mage.game.permanent.PermanentToken);
                 so.addProperty("isCommander", commanders.contains(p.getId()));
+                so.addProperty("affordableNow", sourceAffordable);
                 so.add("abilities", abilities);
                 out.add(so);
             }
         } catch (Throwable ignore) {
         }
         return out;
+    }
+
+    /** Pure check: can the floating pool cover this (unpaid) mana cost? */
+    private static boolean canPoolCoverManaCost(ManaCost cost, ManaPool pool) {
+        if (cost == null || pool == null) {
+            return false;
+        }
+        try {
+            Mana available = pool.getMana();
+            for (Mana option : cost.getOptions()) {
+                if (option != null && option.enough(available)) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+        return false;
     }
 
     /** Small description of any UUID that may show up as a target. */

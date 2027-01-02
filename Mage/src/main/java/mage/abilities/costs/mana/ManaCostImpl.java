@@ -5,6 +5,7 @@ import mage.abilities.Ability;
 import mage.abilities.costs.Cost;
 import mage.abilities.costs.CostImpl;
 import mage.abilities.mana.ManaOptions;
+import mage.constants.AbilityType;
 import mage.constants.ColoredManaSymbol;
 import mage.constants.ManaType;
 import mage.filter.Filter;
@@ -271,15 +272,31 @@ public abstract class ManaCostImpl extends CostImpl implements ManaCost {
         // no needs to call
         //AbilityImpl.handlePhyrexianLikeEffects(game, source, ability, this);
 
-        if (!player.getManaPool().isForcedToPay()) {
+        // Staged mana payment (Brommander): see ManaCostsImpl.pay.
+        boolean staged = player.isStagedManaPayment();
+        if (staged) {
+            // See ManaCostsImpl.pay: make the whole floating pool spendable in
+            // staged mode.
+            player.getManaPool().setAutoPayment(true);
+            player.getManaPool().setAutoPaymentRestricted(false);
+        }
+        boolean manaAbilityCost = ability != null && ability.getAbilityType() == AbilityType.ACTIVATED_MANA;
+        boolean skipAutoAssign = staged && !manaAbilityCost;
+
+        if (!player.getManaPool().isForcedToPay() && !skipAutoAssign) {
             assignPayment(game, ability, player.getManaPool(), costToPay != null ? costToPay : this);
+        }
+        if (staged && manaAbilityCost && !isPaid()) {
+            return false;
         }
         game.getState().getSpecialActions().removeManaActions();
         while (player.canRespond() && !isPaid()) {
             ManaCost unpaid = this.getUnpaid();
             String promptText = ManaUtil.addSpecialManaPayAbilities(ability, game, unpaid);
             if (player.playMana(ability, unpaid, promptText, game)) {
-                assignPayment(game, ability, player.getManaPool(), costToPay != null ? costToPay : this);
+                if (!skipAutoAssign || player.consumeStagedManaConfirm()) {
+                    assignPayment(game, ability, player.getManaPool(), costToPay != null ? costToPay : this);
+                }
             } else {
                 return false;
             }

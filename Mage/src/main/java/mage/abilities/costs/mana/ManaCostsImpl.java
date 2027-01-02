@@ -7,6 +7,7 @@ import mage.abilities.costs.*;
 import mage.abilities.costs.common.PayLifeCost;
 import mage.abilities.costs.common.WaterbendCost;
 import mage.abilities.mana.ManaOptions;
+import mage.constants.AbilityType;
 import mage.constants.ColoredManaSymbol;
 import mage.constants.ManaType;
 import mage.constants.Outcome;
@@ -141,15 +142,35 @@ public class ManaCostsImpl<T extends ManaCost> extends ArrayList<T> implements M
 
         AbilityImpl.handlePhyrexianLikeEffects(game, source, ability, this);
 
-        if (!player.getManaPool().isForcedToPay()) {
+        // Staged mana payment (Brommander): a spell/ability cost keeps tapped
+        // mana floating until the player confirms. Mana-ability activation costs
+        // (e.g. Signet {1}) still auto-pay from the current pool, but never open
+        // a nested payment prompt when the pool is too low.
+        boolean staged = player.isStagedManaPayment();
+        if (staged) {
+            // Staged payment wants the whole floating pool spendable (both on
+            // confirm and for Signet-style activation costs paid from it), not
+            // XMage's "pre-existing pool mana must be unlocked manually" guard.
+            player.getManaPool().setAutoPayment(true);
+            player.getManaPool().setAutoPaymentRestricted(false);
+        }
+        boolean manaAbilityCost = ability != null && ability.getAbilityType() == AbilityType.ACTIVATED_MANA;
+        boolean skipAutoAssign = staged && !manaAbilityCost;
+
+        if (!player.getManaPool().isForcedToPay() && !skipAutoAssign) {
             assignPayment(game, ability, player.getManaPool(), costToPay != null ? costToPay : this);
+        }
+        if (staged && manaAbilityCost && !isPaid()) {
+            return false;
         }
         game.getState().getSpecialActions().removeManaActions();
         while (player.canRespond() && !isPaid()) {
             ManaCost unpaid = this.getUnpaid();
             String promptText = ManaUtil.addSpecialManaPayAbilities(ability, game, unpaid);
             if (player.playMana(ability, unpaid, promptText, game)) {
-                assignPayment(game, ability, player.getManaPool(), costToPay != null ? costToPay : this);
+                if (!skipAutoAssign || player.consumeStagedManaConfirm()) {
+                    assignPayment(game, ability, player.getManaPool(), costToPay != null ? costToPay : this);
+                }
             } else {
                 return false;
             }

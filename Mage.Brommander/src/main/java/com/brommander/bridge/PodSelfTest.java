@@ -1015,6 +1015,14 @@ public final class PodSelfTest {
             }
             pendingManaNeeds.clear();
             pendingManaNeeds.addAll(parseCostNeeds(message));
+            boolean staged = optBool(q, "manaPaymentStaged");
+            if (staged && optBool(q, "manaPaymentReady")) {
+                if (Boolean.getBoolean("podself.debug")) {
+                    System.out.println("    [DBG " + playerName + "] -> CONFIRM payment from floating pool");
+                }
+                replyBool(qid, true);
+                return;
+            }
             JsonArray sources = st.has("manaSources") && st.get("manaSources").isJsonArray()
                     ? st.getAsJsonArray("manaSources") : new JsonArray();
             // Tried sources are kept for the whole payment and only cleared when a
@@ -1044,6 +1052,9 @@ public final class PodSelfTest {
                 String id = optString(src, "id", "");
                 if (id.isEmpty() || triedManaSources.contains(id) || !src.has("abilities")
                         || src.getAsJsonArray("abilities").size() == 0) {
+                    continue;
+                }
+                if (staged && src.has("affordableNow") && !optBool(src, "affordableNow")) {
                     continue;
                 }
                 Set<String> colors = new HashSet<>();

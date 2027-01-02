@@ -177,6 +177,7 @@ public final class RulesHarness implements AutoCloseable {
         final List<String> choiceQueue = new ArrayList<>();
         final Map<String, String> choiceOverrides = new LinkedHashMap<>();
         Integer amountOverride = null;
+        int cancelStagedManaAfter = -1;
 
         Seat(String name) {
             this.name = name;
@@ -302,6 +303,12 @@ public final class RulesHarness implements AutoCloseable {
             this.amountOverride = value;
             return this;
         }
+
+        /** In staged mana payment, answer Cancel Payment (false) after this many taps. */
+        public Seat cancelStagedManaAfter(int taps) {
+            this.cancelStagedManaAfter = taps;
+            return this;
+        }
     }
 
     /** One observed query-time state snapshot. */
@@ -342,6 +349,7 @@ public final class RulesHarness implements AutoCloseable {
     private final LinkedHashMap<String, List<SetupCard>> setupCards = new LinkedHashMap<>();
     private volatile Game game;
     private String startingPlayerName;
+    private boolean stagedManaPayment;
     private int stopOnTurn = 4;
     private PhaseStep stopAtStep = PhaseStep.UNTAP;
 
@@ -352,6 +360,7 @@ public final class RulesHarness implements AutoCloseable {
     private final Map<String, Set<String>> declaredAttackers = new ConcurrentHashMap<>();
     private final Map<String, Set<String>> declaredBlockers = new ConcurrentHashMap<>();
     private final Map<String, Set<String>> triedManaSources = new ConcurrentHashMap<>();
+    private final Map<String, Integer> stagedManaTaps = new ConcurrentHashMap<>();
     private final Map<String, Integer> consecutiveAsks = new ConcurrentHashMap<>();
     private final Map<String, String> pendingBlockTarget = new ConcurrentHashMap<>();
     private final ExecutorService responder = Executors.newSingleThreadExecutor(r -> {
@@ -409,6 +418,12 @@ public final class RulesHarness implements AutoCloseable {
             throw new IllegalArgumentException("Unknown player: " + name);
         }
         this.startingPlayerName = name;
+        return this;
+    }
+
+    /** Enable Brommander staged mana payment (tap and float, then confirm) for all seats. */
+    public RulesHarness stagedManaPayment(boolean enabled) {
+        this.stagedManaPayment = enabled;
         return this;
     }
 
@@ -511,6 +526,7 @@ public final class RulesHarness implements AutoCloseable {
             Seat seat = e.getValue();
             HumanPlayer p = new HumanPlayer(name, RangeOfInfluence.ONE, players.size());
             p.setUserData(BridgePlayers.userData());
+            p.setStagedManaPayment(stagedManaPayment);
             Deck emptyDeck = new Deck();
             p.init(newGame);
             players.put(name, p);
@@ -695,6 +711,7 @@ public final class RulesHarness implements AutoCloseable {
                 case PLAY_MANA: {
                     task.manaNeeds = parseManaNeeds(task.message);
                     task.manaSourceIds = new ArrayList<>();
+                    boolean staged = Boolean.TRUE.equals(task.options.get("manaPaymentStaged"));
                     JsonArray sources = state.has("manaSources") && state.get("manaSources").isJsonArray()
                             ? state.getAsJsonArray("manaSources") : new JsonArray();
                     for (JsonElement se : sources) {
@@ -706,6 +723,9 @@ public final class RulesHarness implements AutoCloseable {
                         boolean tapped = src.has("tapped") && src.get("tapped").getAsBoolean();
                         boolean hasAbilities = src.has("abilities") && src.get("abilities").isJsonArray()
                                 && src.getAsJsonArray("abilities").size() > 0;
+                        if (staged && src.has("affordableNow") && !src.get("affordableNow").getAsBoolean()) {
+                            continue;
+                        }
                         if (!id.isEmpty() && hasAbilities && !tapped) {
                             task.manaSourceIds.add(id);
                             task.manaSourceColors.put(id, manaColorsOf(src));
@@ -1161,6 +1181,7 @@ public final class RulesHarness implements AutoCloseable {
     private void answerPriority(QueryTask t, HumanPlayer h) {
         consecutiveAsks.put(t.playerName, 0);
         triedManaSources.put(t.playerName, new HashSet<>());
+        stagedManaTaps.remove(t.playerName);
         pendingBlockTarget.remove(t.playerName);
         Seat seat = seats.get(t.playerName);
         // Scripts run strictly in order: the next unfired action waits until it is
@@ -1250,6 +1271,18 @@ public final class RulesHarness implements AutoCloseable {
 
     private void answerPlayMana(QueryTask t, HumanPlayer h) {
         consecutiveAsks.put(t.playerName, 0);
+        boolean staged = Boolean.TRUE.equals(t.options.get("manaPaymentStaged"));
+        Seat cancelSeat = seats.get(t.playerName);
+        int tapsSoFar = stagedManaTaps.getOrDefault(t.playerName, 0);
+        if (staged && cancelSeat != null && cancelSeat.cancelStagedManaAfter >= 0
+                && tapsSoFar >= cancelSeat.cancelStagedManaAfter) {
+            h.setResponseBoolean(false);
+            return;
+        }
+        if (staged && Boolean.TRUE.equals(t.options.get("manaPaymentReady"))) {
+            h.setResponseBoolean(true);
+            return;
+        }
         Set<String> tried = triedManaSources.computeIfAbsent(t.playerName, k -> new HashSet<>());
         String chosen = null;
         // Pay colored symbols with matching lands first so e.g. a Plains is never
@@ -1279,7 +1312,17 @@ public final class RulesHarness implements AutoCloseable {
         }
         if (chosen != null) {
             tried.add(chosen);
+            if (staged) {
+                stagedManaTaps.merge(t.playerName, 1, Integer::sum);
+            }
             h.setResponseUUID(UUID.fromString(chosen));
+            return;
+        }
+        if (staged) {
+            // Staged flow: no affordable source and the pool cannot cover the
+            // cost yet -> cancel (client Cancel Payment). Expected in tests that
+            // verify rollback / unaffordable Signets.
+            h.setResponseBoolean(false);
             return;
         }
         errors.add("mana payment stuck for " + t.playerName + ": " + clip(t.message));

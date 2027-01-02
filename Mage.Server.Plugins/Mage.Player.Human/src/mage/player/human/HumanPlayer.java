@@ -2,6 +2,7 @@ package mage.player.human;
 
 import mage.MageIdentifier;
 import mage.MageObject;
+import mage.Mana;
 import mage.abilities.*;
 import mage.abilities.costs.common.SacrificeSourceCost;
 import mage.abilities.costs.common.TapSourceCost;
@@ -33,6 +34,7 @@ import mage.game.match.Match;
 import mage.game.permanent.Permanent;
 import mage.game.stack.Spell;
 import mage.game.tournament.Tournament;
+import mage.players.ManaPool;
 import mage.players.Player;
 import mage.players.PlayerCastSourceIdWithAlternativeList;
 import mage.players.PlayerImpl;
@@ -112,6 +114,10 @@ public class HumanPlayer extends PlayerImpl {
 
     protected HashSet<String> autoSelectReplacementEffects = new LinkedHashSet<>(); // must be sorted
     protected ManaCost currentlyUnpaidMana;
+    // Brommander staged mana payment: tap sources to float mana, then confirm
+    // to let the cost spend from the pool instead of auto-spending every tap.
+    protected boolean stagedManaPayment = false;
+    protected transient boolean stagedManaPayRequested = false;
 
     protected Set<UUID> triggerAutoOrderAbilityFirst = new HashSet<>();
     protected Set<UUID> triggerAutoOrderAbilityLast = new HashSet<>();
@@ -166,6 +172,7 @@ public class HumanPlayer extends PlayerImpl {
         this.replacementEffectChoice = player.replacementEffectChoice;
         this.autoSelectReplacementEffects.addAll(player.autoSelectReplacementEffects);
         this.currentlyUnpaidMana = player.currentlyUnpaidMana;
+        this.stagedManaPayment = player.stagedManaPayment;
 
         this.triggerAutoOrderAbilityFirst.addAll(player.triggerAutoOrderAbilityFirst);
         this.triggerAutoOrderAbilityLast.addAll(player.triggerAutoOrderAbilityLast);
@@ -1685,6 +1692,42 @@ public class HumanPlayer extends PlayerImpl {
         }
     }
 
+    @Override
+    public boolean isStagedManaPayment() {
+        return stagedManaPayment;
+    }
+
+    public void setStagedManaPayment(boolean stagedManaPayment) {
+        this.stagedManaPayment = stagedManaPayment;
+    }
+
+    @Override
+    public boolean consumeStagedManaConfirm() {
+        boolean requested = stagedManaPayRequested;
+        stagedManaPayRequested = false;
+        return requested;
+    }
+
+    /**
+     * Pure dry-run: can the player's current floating mana pool cover this
+     * (unpaid) mana cost? Does not consume mana or fire game events.
+     */
+    protected boolean canPoolCoverManaCost(ManaCost unpaid, ManaPool pool) {
+        if (unpaid == null || pool == null) {
+            return false;
+        }
+        try {
+            Mana available = pool.getMana();
+            for (Mana option : unpaid.getOptions()) {
+                if (option != null && option.enough(available)) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+        return false;
+    }
+
     protected boolean playManaHandling(Ability abilityToCast, ManaCost unpaid, String promptText, Game game) {
         // choose mana to pay (from permanents or from pool)
         if (!canCallFeedback(game)) {
@@ -1694,7 +1737,12 @@ public class HumanPlayer extends PlayerImpl {
         // TODO: make canRespond cycle?
         if (canRespond()) {
             Map<String, Serializable> options = new HashMap<>();
+            if (isStagedManaPayment()) {
+                options.put("manaPaymentStaged", true);
+                options.put("manaPaymentReady", canPoolCoverManaCost(unpaid, getManaPool()));
+            }
             prepareForResponse(game);
+            stagedManaPayRequested = false;
             if (!isExecutingMacro()) {
                 game.firePlayManaEvent(playerId, "Pay " + promptText, options);
             }
@@ -1702,6 +1750,11 @@ public class HumanPlayer extends PlayerImpl {
 
             UUID responseId = getFixedResponseUUID(game);
             if (response.getBoolean() != null) {
+                if (isStagedManaPayment() && Boolean.TRUE.equals(response.getBoolean())) {
+                    // Staged payment confirm: caller assigns the cost from the pool.
+                    stagedManaPayRequested = true;
+                    return true;
+                }
                 // cancel
                 return false;
             } else if (responseId != null) {

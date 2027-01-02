@@ -734,6 +734,23 @@ public interface Player extends MageItem, Copyable<Player> {
     boolean playMana(Ability ability, ManaCost unpaid, String promptText, Game game);
 
     /**
+     * True when this player's mana payment is "tap and float, then confirm"
+     * instead of XMage's default auto-spending from the pool after every tap.
+     * Only HumanPlayer implements this; AI/seats default to false.
+     */
+    default boolean isStagedManaPayment() {
+        return false;
+    }
+
+    /**
+     * In staged mana payment, returns true once after the player confirmed the
+     * current payment (PLAY_MANA response boolean true) and clears the flag.
+     */
+    default boolean consumeStagedManaConfirm() {
+        return false;
+    }
+
+    /**
      * Moves the cards from cards to the bottom of the players library.
      *
      * @param cards    - list of cards that have to be moved
